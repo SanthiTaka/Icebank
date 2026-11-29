@@ -1,7 +1,7 @@
 # RESPOSTAS.md — Sprint 1: ICEIBank
 
 **Disciplina:** Laboratório de Desenvolvimento de Aplicações Móveis e Distribuídas  
-**Aluno:** Individual  
+**Aluno:** Santhiago Takaesu (projeto individual)  
 **Projeto:** ICEIBank — Sprint 1 (API REST/MVC + Relógio Lógico de Lamport + Autenticação JWT + Frontend)
 
 ---
@@ -51,10 +51,10 @@ Sem `aoEnviar()` e `aoReceber()`, a agência de destino não teria como saber em
 
 ### 2. Reproduza a falha conhecida (tarefa 5) e observe o saldo da conta de origem depois do erro. Ele foi revertido? O que isso significa em termos de consistência do sistema bancário?
 
-Ao simular a queda da agência de destino (por exemplo, desligando a Agência 1 na porta 4094 e disparando uma transferência da conta 0 na Agência 0 para a conta 1), a requisição HTTP falhou com erro de conexão, gerando a resposta `HTTP 502 Bad Gateway` e o registro de log `TRANSFERENCIA_INTERAGENCIA_FALHA`.
+No teste, a Agência 2 (porta 4095) foi mantida desligada e foi disparada uma transferência de R$ 50 da conta 0 (Agência 0) para a conta 2 (que pertence à Agência 2, pois `2 % 3 = 2`). A chamada REST para `http://localhost:4095/transferencias/receber` falhou com `Connection refused`, a API respondeu `HTTP 502 Bad Gateway` e a Agência 0 registrou no log os eventos `TRANSFERENCIA_INTERAGENCIA_ENVIO` seguido de `TRANSFERENCIA_INTERAGENCIA_FALHA`.
 
 **Observação do saldo de origem:**
-O saldo da conta de origem **não foi revertido**. O débito havia sido aplicado em memória antes da chamada de rede e permaneceu debitado.
+O saldo da conta 0 era R$ 800 antes da tentativa e ficou em **R$ 750** depois do erro, ou seja, **não foi revertido**. O débito é aplicado em memória antes da chamada de rede e permanece mesmo com a falha.
 
 **Significado em termos de consistência:**
 Isso evidencia a violação do princípio de **Atomicidade** (das propriedades ACID): a operação foi executada pela metade (o débito ocorreu, mas o crédito não). O dinheiro "desapareceu" temporariamente do sistema bancário, deixando o estado global inconsistente. Em um banco real, essa situação é inaceitável e requer mecanismos de coordenação transacional distribuída.
@@ -75,6 +75,20 @@ Isso evidencia a violação do princípio de **Atomicidade** (das propriedades A
 ---
 
 ## 3. Parte E — Linha do Tempo Unificada (Seção 10.3)
+
+### Observação da tarefa (Seção 10.2, passo 3)
+
+Na saída do `MesclarLogs` (ver `evidencias/sprint1/linha-do-tempo.png`) apareceu um empate de timestamp entre agências diferentes:
+
+| Lamport | horaParede (UTC) | Agência | Evento |
+| :---: | :--- | :--- | :--- |
+| 1 | 03:11:06.43 | agencia-0 | `CRIAR_CONTA` (conta 0, Ana) |
+| 1 | 03:15:09.57 | agencia-1 | `CRIAR_CONTA` (conta 1, Bruno) |
+| 2 | 03:15:00.97 | agencia-0 | `CRIAR_CONTA` (conta 3, Carlos) |
+
+- **Os dois eventos com Lamport 1 são concorrentes**, não causalmente relacionados. Cada agência criou uma conta de forma independente, sem nenhuma mensagem trocada entre elas antes disso. Cada uma partiu do contador 0 e aplicou `eventoLocal()`, chegando a 1.
+- **A ordem por hora de parede não bate com a ordem por Lamport.** O evento `agencia-1` com Lamport 1 aconteceu às 03:15:09, ou seja, *depois* do evento `agencia-0` com Lamport 2 (03:15:00). Pelo Lamport ele aparece antes, pela hora de parede aparece depois. Isso não é erro: como não há relação causal entre eles, o relógio lógico não tem obrigação de refletir a ordem física, e qualquer ordem entre os dois é consistente.
+- Já o par `TRANSFERENCIA_INTERAGENCIA_ENVIO` (agencia-0, Lamport 6) → `TRANSFERENCIA_INTERAGENCIA_RECEBIMENTO` (agencia-1, Lamport 7) é causal: a Agência 1 recebeu o timestamp 6 e aplicou `max(contador, 6) + 1 = 7`.
 
 ### 1. O relógio de Lamport garante que, se A aconteceu antes de B causalmente, `timestamp(A) < timestamp(B)`. Ele não garante a volta. O que isso significa na prática quando você vê dois eventos com timestamps diferentes na linha do tempo, mas sem saber se um realmente influenciou o outro?
 
@@ -209,3 +223,15 @@ Foi adicionada uma seção de **Extrato Bancário** no frontend, permitindo ao u
 | `frontend-transferencia.png` | Execução de transferência via interface web exibindo o resultado |
 | `frontend-erro.png` | Tratamento visível de erro na interface web (ex.: saldo insuficiente ou conta inválida) |
 | `funcionalidade-adicional.png` | Teste do endpoint e interface do Extrato Bancário exibindo histórico e relógio de Lamport |
+
+---
+
+## 8. Declaração de Uso de Inteligência Artificial
+
+Conforme a nota de transparência do roteiro, declaro que utilizei uma ferramenta de IA (assistente de código) como apoio neste sprint, nas seguintes atividades:
+
+- **Revisão e refatoração do código:** organização das branches por sprint no Git, correção da rota interna `/transferencias/receber` no `SecurityConfig`, validação de partição nos endpoints de conta e ajuste dos caminhos de log no `RegistroEventos` e no `MesclarLogs`.
+- **Funcionalidade adicional (extrato):** apoio na implementação do endpoint `GET /contas/{id}/extrato`, do histórico de transações na classe `Conta` e da seção de extrato no frontend.
+- **Redação das respostas:** apoio na estruturação e revisão do texto deste `RESPOSTAS.md`.
+
+Os testes foram executados por mim, e as evidências em `evidencias/sprint1/` são prints das minhas próprias execuções. Revisei o código entregue e sou capaz de explicar e defender cada trecho.
