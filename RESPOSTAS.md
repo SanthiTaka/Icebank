@@ -1,7 +1,7 @@
 # RESPOSTAS.md — ICEIBank (Sprints 1 e 2)
 
 **Disciplina:** Laboratório de Desenvolvimento de Aplicações Móveis e Distribuídas  
-**Aluno:** Individual  
+**Aluno:** Santhiago Takaesu (projeto individual)  
 **Projeto:** ICEIBank — Sistema Bancário Distribuído
 
 ---
@@ -53,10 +53,10 @@ Sem `aoEnviar()` e `aoReceber()`, a agência de destino não teria como saber em
 
 ### 2. Reproduza a falha conhecida (tarefa 5) e observe o saldo da conta de origem depois do erro. Ele foi revertido? O que isso significa em termos de consistência do sistema bancário?
 
-Ao simular a queda da agência de destino (por exemplo, desligando a Agência 1 na porta 4094 e disparando uma transferência da conta 0 na Agência 0 para a conta 1), a requisição HTTP falhou com erro de conexão, gerando a resposta `HTTP 502 Bad Gateway` e o registro de log `TRANSFERENCIA_INTERAGENCIA_FALHA`.
+No teste, a Agência 2 (porta 4095) foi mantida desligada e foi disparada uma transferência de R$ 50 da conta 0 (Agência 0) para a conta 2 (que pertence à Agência 2, pois `2 % 3 = 2`). A chamada REST para `http://localhost:4095/transferencias/receber` falhou com `Connection refused`, a API respondeu `HTTP 502 Bad Gateway` e a Agência 0 registrou no log os eventos `TRANSFERENCIA_INTERAGENCIA_ENVIO` seguido de `TRANSFERENCIA_INTERAGENCIA_FALHA`.
 
 **Observação do saldo de origem:**
-O saldo da conta de origem **não foi revertido**. O débito havia sido aplicado em memória antes da chamada de rede e permaneceu debitado.
+O saldo da conta 0 era R$ 800 antes da tentativa e ficou em **R$ 750** depois do erro, ou seja, **não foi revertido**. O débito é aplicado em memória antes da chamada de rede e permanece mesmo com a falha.
 
 **Significado em termos de consistência:**
 Isso evidencia a violação do princípio de **Atomicidade** (das propriedades ACID): a operação foi executada pela metade (o débito ocorreu, mas o crédito não). O dinheiro "desapareceu" temporariamente do sistema bancário, deixando o estado global inconsistente. Em um banco real, essa situação é inaceitável e requer mecanismos de coordenação transacional distribuída.
@@ -77,6 +77,20 @@ Isso evidencia a violação do princípio de **Atomicidade** (das propriedades A
 ---
 
 ## 3. Parte E — Linha do Tempo Unificada (Seção 10.3)
+
+### Observação da tarefa (Seção 10.2, passo 3)
+
+Na saída do `MesclarLogs` da Sprint 1 (ver `evidencias/sprint1/linha-do-tempo.png` na branch `sprint-1`) apareceu um empate de timestamp entre agências diferentes:
+
+| Lamport | horaParede (UTC) | Agência | Evento |
+| :---: | :--- | :--- | :--- |
+| 1 | 03:11:06.43 | agencia-0 | `CRIAR_CONTA` (conta 0, Ana) |
+| 1 | 03:15:09.57 | agencia-1 | `CRIAR_CONTA` (conta 1, Bruno) |
+| 2 | 03:15:00.97 | agencia-0 | `CRIAR_CONTA` (conta 3, Carlos) |
+
+- **Os dois eventos com Lamport 1 são concorrentes**, não causalmente relacionados. Cada agência criou uma conta de forma independente, sem nenhuma mensagem trocada entre elas antes disso.
+- **A ordem por hora de parede não bate com a ordem por Lamport.** O evento `agencia-1` com Lamport 1 aconteceu às 03:15:09, ou seja, *depois* do evento `agencia-0` com Lamport 2 (03:15:00). Como não há relação causal entre eles, qualquer ordem entre os dois é consistente.
+- Já o par `TRANSFERENCIA_INTERAGENCIA_ENVIO` (agencia-0, Lamport 6) → `TRANSFERENCIA_INTERAGENCIA_RECEBIMENTO` (agencia-1, Lamport 7) é causal: a Agência 1 recebeu o timestamp 6 e aplicou `max(contador, 6) + 1 = 7`.
 
 ### 1. O relógio de Lamport garante que, se A aconteceu antes de B causalmente, `timestamp(A) < timestamp(B)`. Ele não garante a volta. O que isso significa na prática quando você vê dois eventos com timestamps diferentes na linha do tempo, mas sem saber se um realmente influenciou o outro?
 
@@ -144,7 +158,7 @@ Todas as chamadas à API são centralizadas na função utilitária assíncrona 
 ```http
 Authorization: Bearer <token>
 ```
-Dessa forma, qualquer operação de consulta, criação de conta, depósito, saque, transferência ou extrato carrega o token de forma transparente.
+Dessa forma, qualquer operação de consulta, depósito, saque ou transferência carrega o token de forma transparente.
 
 ---
 
@@ -164,7 +178,7 @@ O usuário não vê um erro genérico e é conduzido imediatamente para renovar 
 ### 3. Esta unidade da disciplina trata de arquitetura MVC. No seu frontend, onde fica o “M” (Model), o “V” (View) e o “C” (Controller)? Eles existem de forma clara na sua implementação, ou o código ficou mais misturado do que o padrão sugere?
 
 - **View (V):** Representada no `index.html` e estilizada via `style.css`. Define o DOM, formulários de entrada, seletores de agência e elementos de exibição de resultados e mensagens.
-- **Model (M):** Representado pelas estruturas de dados recebidas da API REST (objetos de Conta, Extrato, Transferência e Mensagens de erro em JSON) e mantidas temporariamente no estado da página.
+- **Model (M):** Representado pelas estruturas de dados recebidas da API REST (objetos de Conta, Transferência e Mensagens de erro em JSON) e mantidas temporariamente no estado da página.
 - **Controller (C):** Concentrado no arquivo `script.js`, que atua como controlador de eventos de interface (*event listeners*), validação de formulários, chamadas de rede e manipulação dinâmica dos elementos da View.
 
 **Análise crítica:**  
@@ -259,9 +273,17 @@ Ao comparar os vetores posição por posição, se houver inversão de superiori
 
 ### 2. Encontre, no seu próprio teste, um par de eventos que o script classificou como concorrente. Faz sentido?
 
-No teste realizado, o script identificou como concorrentes os eventos de criação de conta na Agência 0 (`CRIAR_CONTA` com vetor `[1, 0, 0]`) e na Agência 1 (`CRIAR_CONTA` com vetor `[0, 1, 0]`).  
-**Faz total sentido:**  
-As duas contas foram criadas de forma independente em agências distintas, sem que houvesse nenhuma troca de mensagens ou transferências prévias entre elas. Nenhum dos nós sabia da existência do evento do outro nó quando os registrou, comprovando que não existe qualquer relação de causa e efeito entre eles.
+No teste registrado em `evidencias/sprint2/linha-do-tempo-causal.png`, o script classificou três pares como concorrentes:
+
+| Evento A | Evento B |
+| :--- | :--- |
+| `[agencia-0] CRIAR_CONTA [1, 0, 0]` | `[agencia-1] CRIAR_CONTA [0, 1, 0]` |
+| `[agencia-1] CRIAR_CONTA [0, 1, 0]` | `[agencia-0] TRANSFERENCIA_DEBITO [2, 0, 0]` |
+| `[agencia-1] CRIAR_CONTA [0, 1, 0]` | `[agencia-0] TRANSFERENCIA_PUBLICADA [3, 0, 0]` |
+
+**Faz sentido.** Tomando o primeiro par: as duas contas foram criadas de forma independente, sem troca de mensagens entre as agências. A posição 0 é maior em `[1,0,0]` e a posição 1 é maior em `[0,1,0]`, então nenhum vetor domina o outro. Nos outros dois pares vale o mesmo: o débito e a publicação aconteceram na Agência 0 antes de ela receber qualquer informação da Agência 1 (a posição 1 ainda é 0).
+
+O mesmo log também mostra eventos que **não** foram classificados como concorrentes, e isso também faz sentido. `TRANSFERENCIA_CREDITO_REMOTO [3, 2, 0]` na Agência 1 domina `TRANSFERENCIA_PUBLICADA [3, 0, 0]` da Agência 0: o crédito só aconteceu porque recebeu a mensagem publicada. Da mesma forma, `CONFIRMACAO_CREDITO_RECEBIDA [4, 3, 0]` domina `CONFIRMACAO_CREDITO_PUBLICADA [3, 3, 0]`.
 
 ---
 
@@ -293,3 +315,14 @@ Para fechar o ciclo de observabilidade, foi implementado o mecanismo de **Confir
 3. Se a conta não existir no destino, nenhuma confirmação é enviada e é registrado `CREDITO_REMOTO_FALHOU`.
 
 Essa funcionalidade proporciona visibilidade de ponta a ponta sobre a conclusão efetiva das transferências assíncronas no sistema distribuído.
+
+---
+
+## 10. Declaração de Uso de Inteligência Artificial
+
+Conforme a nota de transparência do roteiro, declaro que utilizei uma ferramenta de IA (assistente de código) como apoio, nas seguintes atividades:
+
+- **Organização do repositório:** separação das branches por sprint, movimentação das evidências para `evidencias/sprint2/` e ajuste dos caminhos de log no `RegistroEventos` e no `MesclarLogs`.
+- **Redação das respostas:** apoio na estruturação e revisão do texto deste `RESPOSTAS.md`.
+
+Os testes foram executados por mim, e as evidências em `evidencias/sprint2/` são prints das minhas próprias execuções. Revisei o código entregue e sou capaz de explicar e defender cada trecho.
