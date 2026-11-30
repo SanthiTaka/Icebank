@@ -41,7 +41,7 @@ public class RegistroEventos {
         );
     }
 
-    public Map<String, Object> registrar(
+    public synchronized Map<String, Object> registrar(
             String tipo,
             int[] timestampVetorial,
             Map<String, Object> detalhes
