@@ -16,8 +16,14 @@ public class CorsConfig {
 
         CorsConfiguration configuration = new CorsConfiguration();
 
-        configuration.setAllowedOrigins(
-                List.of("http://127.0.0.1:5500")
+        // Live Server do frontend web (porta 5500) e o app Flutter rodando
+        // como web no Chrome (porta aleatória em localhost) - Sprint 3.
+        // O app Android não passa por CORS (não é um navegador).
+        configuration.setAllowedOriginPatterns(
+                List.of(
+                        "http://127.0.0.1:*",
+                        "http://localhost:*"
+                )
         );
 
         configuration.setAllowedMethods(
