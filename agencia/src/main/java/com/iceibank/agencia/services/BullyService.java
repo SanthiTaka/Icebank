@@ -10,6 +10,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.springframework.beans.factory.annotation.Value;
@@ -40,9 +42,9 @@ import com.iceibank.agencia.model.BullyMensagem;
 @Service
 public class BullyService {
 
-    private static final int TIMEOUT_MS = 1000;
-
     private final int idAgencia;
+    private final int timeoutMs;
+    private final long intervaloHeartbeatMs;
     private final RelogioVetorial relogio;
     private final RegistroEventos registro;
     private final ObjectMapper objectMapper;
@@ -60,6 +62,14 @@ public class BullyService {
                 return thread;
             });
 
+    /* Thread única do heartbeat periódico. */
+    private final ScheduledExecutorService agendadorHeartbeat =
+            Executors.newSingleThreadScheduledExecutor(runnable -> {
+                Thread thread = new Thread(runnable, "bully-heartbeat");
+                thread.setDaemon(true);
+                return thread;
+            });
+
     private final AtomicBoolean eleicaoEmAndamento =
             new AtomicBoolean(false);
 
@@ -69,15 +79,19 @@ public class BullyService {
             @Value("${server.port:4093}") int porta,
             RelogioVetorial relogio,
             RegistroEventos registro,
-            ObjectMapper objectMapper
+            ObjectMapper objectMapper,
+            @Value("${bully.timeout-ms:1000}") int timeoutMs,
+            @Value("${bully.heartbeat-ms:3000}") long intervaloHeartbeatMs
     ) {
         this.idAgencia = porta - AgenciaConfig.PORTA_BASE;
+        this.timeoutMs = timeoutMs;
+        this.intervaloHeartbeatMs = intervaloHeartbeatMs;
         this.relogio = relogio;
         this.registro = registro;
         this.objectMapper = objectMapper;
         this.httpClient = HttpClient.newBuilder()
                 .version(HttpClient.Version.HTTP_1_1)
-                .connectTimeout(Duration.ofMillis(TIMEOUT_MS))
+                .connectTimeout(Duration.ofMillis(timeoutMs))
                 .build();
     }
 
@@ -92,6 +106,77 @@ public class BullyService {
                         + " no ar. Iniciando eleição para descobrir a líder..."
         );
         dispararEleicaoAssincrona();
+        iniciarHeartbeat();
+    }
+
+    // =====================================================
+    // Heartbeat e failover
+    // =====================================================
+
+    public void iniciarHeartbeat() {
+        System.out.println(
+                "[BULLY] Heartbeat a cada " + intervaloHeartbeatMs
+                        + " ms (timeout " + timeoutMs + " ms)."
+        );
+        agendadorHeartbeat.scheduleWithFixedDelay(
+                this::verificarLiderComSeguranca,
+                intervaloHeartbeatMs,
+                intervaloHeartbeatMs,
+                TimeUnit.MILLISECONDS
+        );
+    }
+
+    private void verificarLiderComSeguranca() {
+        // uma exceção não tratada cancelaria o agendamento para sempre
+        try {
+            verificarLider();
+        } catch (Exception erro) {
+            System.err.println("[BULLY] Erro no heartbeat: " + erro.getMessage());
+        }
+    }
+
+    /**
+     * Executado periodicamente: se não há líder conhecida, inicia eleição;
+     * se a líder é outra agência, pergunta se ela continua viva. Se ela não
+     * responder dentro do timeout, esquece a líder e inicia nova eleição.
+     */
+    public void verificarLider() {
+
+        Integer lider = obterLiderAtual();
+
+        if (lider == null) {
+            iniciarEleicao();
+            return;
+        }
+
+        if (lider == idAgencia) {
+            return; // eu sou a líder, nada a verificar
+        }
+
+        Agencia agenciaLider = AgenciaConfig.AGENCIAS.get(lider);
+
+        try {
+            enviarGet(agenciaLider.url() + "/bully/lider");
+        } catch (Exception erro) {
+
+            int[] vetor = relogio.eventoLocal();
+            registrar(
+                    "LIDER_NAO_RESPONDEU",
+                    vetor,
+                    Map.of(
+                            "liderAtual", lider,
+                            "agencia", idAgencia
+                    )
+            );
+
+            System.out.println(
+                    "[BULLY] Líder " + lider
+                            + " não respondeu ao heartbeat. Nova eleição!"
+            );
+
+            esquecerLiderSeAindaFor(lider);
+            iniciarEleicao();
+        }
     }
 
     // =====================================================
@@ -108,6 +193,16 @@ public class BullyService {
 
     private synchronized void definirLider(Integer novoLider) {
         liderAtual = novoLider;
+    }
+
+    /*
+     * Só apaga se a líder ainda for a mesma que falhou: um anúncio de
+     * coordenador pode ter chegado enquanto o heartbeat esperava o timeout.
+     */
+    private synchronized void esquecerLiderSeAindaFor(Integer liderQueFalhou) {
+        if (liderQueFalhou.equals(liderAtual)) {
+            liderAtual = null;
+        }
     }
 
     // =====================================================
@@ -288,9 +383,28 @@ public class BullyService {
 
         HttpRequest requisicao = HttpRequest.newBuilder()
                 .uri(URI.create(url))
-                .timeout(Duration.ofMillis(TIMEOUT_MS))
+                .timeout(Duration.ofMillis(timeoutMs))
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(json))
+                .build();
+
+        HttpResponse<String> resposta = httpClient.send(
+                requisicao,
+                HttpResponse.BodyHandlers.ofString()
+        );
+
+        if (resposta.statusCode() < 200 || resposta.statusCode() >= 300) {
+            throw new IOException("Resposta HTTP " + resposta.statusCode());
+        }
+    }
+
+    private void enviarGet(String url)
+            throws IOException, InterruptedException {
+
+        HttpRequest requisicao = HttpRequest.newBuilder()
+                .uri(URI.create(url))
+                .timeout(Duration.ofMillis(timeoutMs))
+                .GET()
                 .build();
 
         HttpResponse<String> resposta = httpClient.send(
