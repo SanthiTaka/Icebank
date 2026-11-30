@@ -42,7 +42,16 @@ public class RelogioVetorial {
         return vetor.clone();
     }
 
-    public synchronized int[] getVetorAtual() {
+    /**
+     * Sprint 3: lê o vetor atual SEM incrementar (não é um evento). Usado
+     * pela sincronização offline-first para comparar com o vetor que o app
+     * conhecia na última leitura da conta.
+     */
+    public synchronized int[] obterVetorAtual() {
         return vetor.clone();
+    }
+
+    public synchronized int[] getVetorAtual() {
+        return obterVetorAtual();
     }
 }

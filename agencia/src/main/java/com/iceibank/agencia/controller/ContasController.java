@@ -17,9 +17,11 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.iceibank.agencia.model.Conta;
+import com.iceibank.agencia.services.CompararVetores;
 import com.iceibank.agencia.services.ContasService;
 import com.iceibank.agencia.services.RegistroEventos;
 import com.iceibank.agencia.services.RelogioVetorial;
+import com.iceibank.agencia.services.TransferenciasService;
 
 @RestController
 @RequestMapping("/contas")
@@ -28,15 +30,18 @@ public class ContasController {
     private final ContasService contasService;
     private final RelogioVetorial relogioVetorial;
     private final RegistroEventos registroEventos;
+    private final TransferenciasService transferenciasService;
 
     public ContasController(
             ContasService contasService,
             RelogioVetorial relogioVetorial,
-            RegistroEventos registroEventos
+            RegistroEventos registroEventos,
+            TransferenciasService transferenciasService
     ) {
         this.contasService = contasService;
         this.relogioVetorial = relogioVetorial;
         this.registroEventos = registroEventos;
+        this.transferenciasService = transferenciasService;
     }
 
     // =====================================================
@@ -57,6 +62,35 @@ public class ContasController {
                 HttpStatus.BAD_REQUEST,
                 "Conta " + id + " não pertence a esta agência."
         );
+    }
+
+    /**
+     * Sprint 3: representação da conta devolvida ao cliente, com o vetor
+     * atual da agência. O app guarda esse vetor para usar na sincronização
+     * offline-first (POST /contas/{id}/sincronizar).
+     */
+    private Map<String, Object> contaComVetor(Conta conta) {
+        Map<String, Object> corpo = new LinkedHashMap<>();
+        corpo.put("id", conta.getId());
+        corpo.put("titular", conta.getTitular());
+        corpo.put("saldo", conta.getSaldo());
+        corpo.put("agencia", contasService.getIdAgencia());
+        corpo.put("vetorAtual", relogioVetorial.obterVetorAtual());
+        return corpo;
+    }
+
+    private static int[] lerVetor(Object valor) {
+        if (!(valor instanceof List<?> lista)) {
+            return null;
+        }
+        int[] vetor = new int[lista.size()];
+        for (int i = 0; i < lista.size(); i++) {
+            if (!(lista.get(i) instanceof Number numero)) {
+                return null;
+            }
+            vetor[i] = numero.intValue();
+        }
+        return vetor;
     }
 
     private static Double lerValor(Map<String, Object> dados) {
@@ -114,14 +148,15 @@ public class ContasController {
 
         return ResponseEntity
                 .status(HttpStatus.CREATED)
-                .body(contaCriada);
+                .body(contaComVetor(contaCriada));
     }
 
     @GetMapping
     public ResponseEntity<List<Conta>> listarContas() {
 
-        relogioVetorial.eventoLocal();
-
+        // Leituras não alteram estado, então não são eventos do relógio
+        // vetorial (Sprint 3: senão toda consulta geraria "conflito" na
+        // sincronização offline-first).
         return ResponseEntity.ok(
                 contasService.listar()
         );
@@ -136,8 +171,6 @@ public class ContasController {
             return erroParticao(id);
         }
 
-        relogioVetorial.eventoLocal();
-
         Conta conta = contasService.buscar(id);
 
         if (conta == null) {
@@ -147,7 +180,8 @@ public class ContasController {
             );
         }
 
-        return ResponseEntity.ok(conta);
+        // Sprint 3: devolve o vetor atual para o app guardar (offline-first)
+        return ResponseEntity.ok(contaComVetor(conta));
     }
 
     @PutMapping("/{id}")
@@ -272,7 +306,7 @@ public class ContasController {
                 )
         );
 
-        return ResponseEntity.ok(contaAtualizada);
+        return ResponseEntity.ok(contaComVetor(contaAtualizada));
     }
 
     @PostMapping("/{id}/saque")
@@ -332,7 +366,151 @@ public class ContasController {
                 )
         );
 
-        return ResponseEntity.ok(contaAtualizada);
+        return ResponseEntity.ok(contaComVetor(contaAtualizada));
+    }
+
+    // =====================================================
+    // Sincronização offline-first (Sprint 3 - Parte E)
+    // =====================================================
+
+    /**
+     * Aplica uma operação feita offline pelo app, desde que o estado da
+     * agência não tenha mudado desde a última leitura do app.
+     *
+     * Corpo: { "tipo": "DEPOSITO" | "SAQUE" | "TRANSFERENCIA",
+     *          "valor": 50, "vetorConhecido": [3,1,0],
+     *          "idDestino": 4 (só para TRANSFERENCIA) }
+     *
+     * - vetorConhecido == vetorAtual -> aplica a operação (200)
+     * - qualquer outra relação        -> 409 com o estado atual da conta,
+     *   sem aplicar nada: quem decide o que fazer é o app/pessoa usuária.
+     */
+    @PostMapping("/{id}/sincronizar")
+    public ResponseEntity<?> sincronizarOperacaoPendente(
+            @PathVariable Long id,
+            @RequestBody Map<String, Object> dados
+    ) throws IOException {
+
+        if (!contasService.pertenceAEstaAgencia(id)) {
+            return erroParticao(id);
+        }
+
+        String tipo = String.valueOf(dados.get("tipo"));
+        Double valor = lerValor(dados);
+        int[] vetorConhecido = lerVetor(dados.get("vetorConhecido"));
+
+        if (valor == null || valor <= 0) {
+            return erro(HttpStatus.BAD_REQUEST, "Valor inválido.");
+        }
+
+        if (vetorConhecido == null
+                || vetorConhecido.length != relogioVetorial.obterVetorAtual().length) {
+            return erro(
+                    HttpStatus.BAD_REQUEST,
+                    "Informe o vetorConhecido (vetorAtual da última leitura)."
+            );
+        }
+
+        Conta conta = contasService.buscar(id);
+
+        if (conta == null) {
+            return erro(
+                    HttpStatus.NOT_FOUND,
+                    "Conta não encontrada nesta agência."
+            );
+        }
+
+        // Comparar e aplicar precisam ser atômicos em relação ao relógio:
+        // nenhum outro evento pode avançar o vetor entre a comparação e a
+        // aplicação. Os métodos do RelogioVetorial são synchronized no
+        // próprio objeto, então este bloco os exclui enquanto roda.
+        synchronized (relogioVetorial) {
+
+            int[] vetorAtual = relogioVetorial.obterVetorAtual();
+            String relacao =
+                    CompararVetores.comparar(vetorConhecido, vetorAtual);
+
+            if (!CompararVetores.IGUAIS.equals(relacao)) {
+
+                System.out.println(
+                        "[SYNC] Conflito na conta " + id + ": conhecido="
+                                + java.util.Arrays.toString(vetorConhecido)
+                                + " atual="
+                                + java.util.Arrays.toString(vetorAtual)
+                );
+
+                Map<String, Object> corpo = new LinkedHashMap<>();
+                corpo.put(
+                        "erro",
+                        "Conflito detectado: o estado da conta mudou desde a última sincronização do app."
+                );
+                corpo.put("relacao", relacao);
+                corpo.put("vetorConhecido", vetorConhecido);
+                corpo.put("vetorAtual", vetorAtual);
+                corpo.put("contaAtual", contaComVetor(conta));
+
+                return ResponseEntity.status(HttpStatus.CONFLICT).body(corpo);
+            }
+
+            int[] vetor;
+            Map<String, Object> detalhes = new LinkedHashMap<>();
+            detalhes.put("idConta", id);
+            detalhes.put("tipo", tipo);
+            detalhes.put("valor", valor);
+
+            if ("DEPOSITO".equals(tipo)) {
+
+                vetor = relogioVetorial.eventoLocal();
+                contasService.depositar(id, valor);
+                conta.registrarTransacao("DEPOSITO_OFFLINE", valor, vetor);
+
+            } else if ("SAQUE".equals(tipo)) {
+
+                if (contasService.sacar(id, valor) == null) {
+                    return erro(HttpStatus.BAD_REQUEST, "Saldo insuficiente.");
+                }
+                vetor = relogioVetorial.eventoLocal();
+                conta.registrarTransacao("SAQUE_OFFLINE", valor, vetor);
+
+            } else if ("TRANSFERENCIA".equals(tipo)) {
+
+                if (!(dados.get("idDestino") instanceof Number destino)) {
+                    return erro(HttpStatus.BAD_REQUEST, "Informe o idDestino.");
+                }
+
+                TransferenciasService.Resultado resultado =
+                        transferenciasService.transferir(
+                                id,
+                                destino.longValue(),
+                                valor
+                        );
+
+                if (resultado.status() != HttpStatus.OK) {
+                    return ResponseEntity
+                            .status(resultado.status())
+                            .body(resultado.corpo());
+                }
+
+                // a transferência já registrou os próprios eventos
+                vetor = relogioVetorial.obterVetorAtual();
+                detalhes.put("idDestino", destino.longValue());
+                detalhes.put("mensagem", resultado.corpo().get("mensagem"));
+
+            } else {
+                return erro(
+                        HttpStatus.BAD_REQUEST,
+                        "Tipo de operação pendente não suportado."
+                );
+            }
+
+            registroEventos.registrar("SINCRONIZACAO_OFFLINE", vetor, detalhes);
+
+            Map<String, Object> resposta = contaComVetor(conta);
+            resposta.put("sincronizada", true);
+            resposta.put("tipo", tipo);
+
+            return ResponseEntity.ok(resposta);
+        }
     }
 
     // =====================================================
