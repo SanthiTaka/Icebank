@@ -1,659 +1,175 @@
 # 🏦 ICEIBank
 
-Sistema bancário distribuído desenvolvido em **Java + Spring Boot** para a disciplina de **Laboratório de Desenvolvimento de Aplicações Móveis e Distribuídas**.
+Banco distribuído didático, desenvolvido em **Java 17+ / Spring Boot 3.4** (backend) e **Flutter** (app mobile), na disciplina **Laboratório de Desenvolvimento de Aplicações Móveis e Distribuídas** (Engenharia de Software, PUC Minas).
 
-O projeto simula um banco distribuído composto por **três agências independentes**, cada uma executando uma instância da mesma aplicação. As contas são particionadas entre as agências e as operações distribuídas utilizam **Relógio Lógico de Lamport** para ordenação dos eventos.
+O mesmo código roda três vezes, uma por agência. Cada agência é dona de uma partição das contas (`agencia = idConta % 3`).
+
+| Sprint | Tecnologia            | Conceito de Sistemas Distribuídos                 | Branch     |
+| ------ | --------------------- | ------------------------------------------------- | ---------- |
+| 1      | API REST / MVC + web  | Relógio de Lamport, JWT                           | `sprint-1` |
+| 2      | RabbitMQ (pub/sub)    | Relógio vetorial                                  | `sprint-2` |
+| 3      | App Flutter           | Consenso: eleição de líder (Bully) + offline-first | `sprint-3` |
+| 4      | Containers            | Transações distribuídas (2PC/Saga)                | -          |
+
+| Agência   | Porta  | Contas                |
+| --------- | ------ | --------------------- |
+| Agência 0 | `4093` | IDs `0, 3, 6, 9...`   |
+| Agência 1 | `4094` | IDs `1, 4, 7, 10...`  |
+| Agência 2 | `4095` | IDs `2, 5, 8, 11...`  |
+
+As portas são `4000 + OFFSET`, com OFFSET 93 (`AgenciaConfig.java`).
 
 ---
 
-## 📌 Sobre o projeto
-
-O ICEIBank foi desenvolvido para aplicar conceitos de:
-
-* Arquitetura REST;
-* Spring Boot;
-* Sistemas distribuídos;
-* Particionamento de dados;
-* Relógio lógico de Lamport;
-* Comunicação entre processos;
-* Transferências locais e entre agências;
-* Registro e consolidação de eventos;
-* Autenticação utilizando JWT;
-* Desenvolvimento de frontend;
-* Integração entre frontend e API REST.
-
-A aplicação utiliza o mesmo código-fonte para executar três agências diferentes, identificadas pelas portas:
-
-| Agência   |  Porta | Contas               |
-| --------- | -----: | -------------------- |
-| Agência 0 | `4093` | IDs `0, 3, 6, 9...`  |
-| Agência 1 | `4094` | IDs `1, 4, 7, 10...` |
-| Agência 2 | `4095` | IDs `2, 5, 8, 11...` |
-
-A agência responsável por uma conta é determinada por:
+## 🏗️ Arquitetura (Sprint 3)
 
 ```text
-agencia = idConta % 3
+   Frontend web (Live Server)        App Flutter (Android / Chrome)
+            │                          │  cache Hive + fila offline
+            └────────────┬─────────────┘
+                         │ REST + JWT        GET /bully/status (a cada 3 s)
+        ┌────────────────┼────────────────┐
+        ▼                ▼                ▼
+  ┌───────────┐    ┌───────────┐    ┌───────────┐
+  │ Agência 0 │◄──►│ Agência 1 │◄──►│ Agência 2 │   Bully: eleição, coordenador
+  │   :4093   │    │   :4094   │    │   :4095   │   e heartbeat via HTTP
+  └─────┬─────┘    └─────┬─────┘    └─────┬─────┘
+        └────────────────┼────────────────┘
+                RabbitMQ (CloudAMQP) - exchange topic iceibank.eventos
+                créditos entre agências + confirmações (Sprint 2)
 ```
 
 ---
 
-## 🏗️ Arquitetura
+## 🚀 Como executar
 
-```text
-                    ┌─────────────────────┐
-                    │      Frontend       │
-                    │    HTML/CSS/JS      │
-                    │    Live Server      │
-                    └──────────┬──────────┘
-                               │
-              ┌────────────────┼────────────────┐
-              │                │                │
-              ▼                ▼                ▼
-       ┌─────────────┐  ┌─────────────┐  ┌─────────────┐
-       │  Agência 0  │  │  Agência 1  │  │  Agência 2  │
-       │    :4093    │  │    :4094    │  │    :4095    │
-       └──────┬──────┘  └──────┬──────┘  └──────┬──────┘
-              │                │                │
-              └────────────────┼────────────────┘
-                               │
-                     Comunicação REST
+### Pré-requisitos
+
+- JDK 17 ou superior (o projeto usa o Maven Wrapper `mvnw`)
+- Uma instância RabbitMQ: CloudAMQP (plano gratuito) ou Docker
+- VS Code com Live Server (frontend web)
+- Flutter SDK + emulador Android ou Chrome (app mobile)
+
+### Backend: três agências
+
+Em **três terminais** PowerShell, dentro de `agencia/`:
+
+```powershell
+$env:RABBITMQ_URL="amqps://usuario:senha@host.cloudamqp.com/vhost"
+
+# Terminal 1
+$env:AGENCIA_ID=0; .\mvnw.cmd spring-boot:run
+# Terminal 2
+$env:AGENCIA_ID=1; .\mvnw.cmd spring-boot:run
+# Terminal 3
+$env:AGENCIA_ID=2; .\mvnw.cmd spring-boot:run
 ```
 
-Cada agência possui:
+Variáveis opcionais do Bully: `BULLY_HEARTBEAT_MS` (padrão 3000) e `BULLY_TIMEOUT_MS` (padrão 1000).
 
-* seu próprio conjunto de contas;
-* seu próprio relógio de Lamport;
-* seu próprio arquivo de eventos;
-* sua própria porta;
-* capacidade de realizar operações locais;
-* capacidade de realizar operações entre agências.
+### Frontend web
 
----
+Abra a pasta `frontend/` com o Live Server (`http://127.0.0.1:5500`). Login: `admin` / `123456`.
 
-## 🛠️ Tecnologias utilizadas
+### App Flutter
 
-### Backend
+```powershell
+cd app_mobile
+flutter create --org com.iceibank --project-name app_mobile --platforms android,web .
+flutter pub get
+flutter run
+```
 
-* **Java 22**
-* **Spring Boot 3.4.5**
-* Spring Web
-* Spring Security
-* JWT
-* Maven
-
-### Frontend
-
-* HTML5
-* CSS3
-* JavaScript
-* Fetch API
-* Live Server
-
-### Conceitos
-
-* API REST
-* MVC
-* Sistemas distribuídos
-* Relógio lógico de Lamport
-* Comunicação HTTP entre processos
-* Autenticação stateless com JWT
-* Particionamento de contas
+O `flutter create` só gera as pastas de plataforma que faltam e não sobrescreve o código. Na tela de login, use `10.0.2.2` no emulador Android, `localhost` no Chrome e o IP do PC num celular físico. Mais detalhes em [`app_mobile/README.md`](app_mobile/README.md).
 
 ---
 
-## 📂 Estrutura do projeto
+## 🗳️ Eleição de líder: algoritmo de Bully (Sprint 3)
+
+| Rota                      | Uso                                                              |
+| ------------------------- | ---------------------------------------------------------------- |
+| `POST /bully/eleicao`     | `{ "origemId": 0, "vetorEnvio": [..] }`: responde 200 ("OK") e inicia a própria eleição |
+| `POST /bully/coordenador` | `{ "liderId": 2, "vetorEnvio": [..] }`: anúncio da nova líder   |
+| `GET /bully/lider`        | `{ "idAgencia": 1, "liderAtual": 2 }`                            |
+| `GET /bully/status`       | líder, vetor atual e histórico de trocas (funcionalidade adicional) |
+
+- Ao subir, cada agência dispara uma eleição. A de maior ID ativa vence.
+- Um anúncio de uma agência **menor** que a receptora é recusado (`LIDER_ANUNCIADO_RECUSADO`) e dispara nova eleição, o que garante a convergência.
+- **Heartbeat:** a cada 3 s cada agência consulta a líder. Sem resposta em 1 s, registra `LIDER_NAO_RESPONDEU` e convoca uma eleição (failover automático).
+- Todos os eventos de eleição entram no log `.jsonl` com o relógio vetorial.
+
+Histórico de lideranças, a partir dos logs:
+
+```powershell
+cd agencia
+.\mvnw.cmd -q compile exec:java "-Dexec.mainClass=com.iceibank.agencia.HistoricoLideranca"
+```
+
+Também dá para rodar o `main` pelo botão "Run" do VS Code. O `MesclarLogs` do Sprint 2 roda do mesmo jeito.
+
+---
+
+## 📴 Offline-first (Sprint 3)
+
+- `GET /contas/{id}` (e as respostas de depósito, saque e criação) devolve `vetorAtual`, o vetor da agência naquele momento. Leituras não avançam o relógio.
+- `POST /contas/{id}/sincronizar` com `{ "tipo": "DEPOSITO" | "SAQUE" | "TRANSFERENCIA", "valor": 50, "vetorConhecido": [..], "idDestino": 4 }`:
+  - `vetorConhecido == vetorAtual`: aplica a operação (200);
+  - caso contrário: **409** com `vetorAtual` e `contaAtual`, sem aplicar nada.
+- O app guarda saldo e vetor em cache (Hive), enfileira as operações feitas sem conexão e mostra o saldo provisório (UI otimista). Ao reconectar, sincroniza sozinho e mostra os conflitos para a pessoa decidir.
+
+Teste do conflito (tarefa 9.5): `.\scripts\teste-sincronizacao.ps1`.
+
+---
+
+## 💳 API bancária (todas exigem `Authorization: Bearer <token>`)
+
+| Método e rota                   | Descrição                                                    |
+| ------------------------------- | ------------------------------------------------------------ |
+| `POST /auth/login`              | `{ "usuario": "admin", "senha": "123456" }` devolve o token (público) |
+| `POST /contas`                  | `{ "titular": "Ana", "saldo": 100 }` (id gerado na partição da agência) |
+| `GET /contas` / `GET /contas/{id}` | lista / consulta (com `vetorAtual`)                       |
+| `PUT /contas/{id}` / `DELETE /contas/{id}` | atualiza / exclui                                 |
+| `POST /contas/{id}/deposito`    | `{ "valor": 25 }`                                            |
+| `POST /contas/{id}/saque`       | `{ "valor": 10 }`                                            |
+| `GET /contas/{id}/extrato`      | histórico de transações com carimbo vetorial (extra do Sprint 1) |
+| `POST /transferencias`          | `{ "idOrigem": 0, "idDestino": 1, "valor": 30 }`; entre agências vai via RabbitMQ |
+| `POST /contas/{id}/sincronizar` | sincronização offline-first (Sprint 3)                       |
+
+Uma agência recusa (400) operações em contas que não são da sua partição.
+
+---
+
+## 📂 Estrutura
 
 ```text
 Icebank/
-│
-├── agencia/
-│   ├── src/
-│   │   └── main/
-│   │       └── java/
-│   │           └── com/
-│   │               └── iceibank/
-│   │                   └── agencia/
-│   │                       ├── config/
-│   │                       ├── controller/
-│   │                       ├── model/
-│   │                       └── services/
-│   │
-│   ├── data/
-│   │   └── eventos-agencia-*.jsonl
-│   │
-│   ├── mesclar-logs.js
-│   ├── pom.xml
-│   └── ...
-│
-├── frontend/
-│   ├── index.html
-│   ├── style.css
-│   └── script.js
-│
-├── evidencias/
-│   └── sprint1/
-│
-├── RESPOSTAS.md
-├── README.md
-└── .gitignore
-```
-
-Os arquivos de log são gerados durante a execução e não devem ser versionados no Git.
-
----
-
-# 🚀 Como executar
-
-## Pré-requisitos
-
-Instale:
-
-* Java JDK 22 ou compatível;
-* Maven;
-* Git;
-* navegador web;
-* VS Code (recomendado).
-
-Verifique as instalações:
-
-```bash
-java -version
-mvn -version
-git --version
+├── agencia/                         backend Spring Boot (1 código, 3 agências)
+│   └── src/main/java/com/iceibank/agencia/
+│       ├── config/                  AgenciaConfig, Security (JWT), CORS, RabbitMQ
+│       ├── controller/              Auth, Contas (+sincronizar), Transferencias, Bully
+│       ├── services/                RelogioVetorial, CompararVetores, BullyService,
+│       │                            TransferenciasService, Mensageria, consumidores...
+│       ├── MesclarLogs.java         linha do tempo causal (Sprint 2)
+│       └── HistoricoLideranca.java  histórico de lideranças (Sprint 3)
+├── app_mobile/                      app Flutter (Sprint 3)
+├── frontend/                        frontend web (HTML/CSS/JS)
+├── scripts/teste-sincronizacao.ps1  reproduz o 409 da Parte E
+├── evidencias/sprint1 | sprint2 | sprint3
+└── RESPOSTAS.md                     respostas das perguntas de todos os sprints
 ```
 
 ---
 
-## 1. Clonar o projeto
+## 🧪 Evidências do Sprint 3 (`evidencias/sprint3/`)
 
-```bash
-git clone <URL_DO_REPOSITORIO>
-```
-
-Entre no projeto:
-
-```bash
-cd Icebank
-```
+- `eleicao-inicial.png`: 3 agências convergindo (`/bully/lider` nas 3)
+- `failover.png`: líder derrubada e nova eleição automática
+- `historico-lideranca.png`: saída do `HistoricoLideranca`
+- `app-lider-atual.png` e `app-failover.png`: painel de liderança no app
+- `conflito-sincronizacao.png`: 409 no `/sincronizar`
+- `app-offline.png` e `app-sincronizacao.png`: operação pendente e sincronização automática
+- `funcionalidade-adicional.png`: painel de agências ativas e histórico
 
 ---
 
-## 2. Compilar o backend
-
-Entre na pasta da agência:
-
-```bash
-cd agencia
-```
-
-Execute:
-
-```bash
-mvn clean package
-```
-
----
-
-## 3. Executar as três agências
-
-O mesmo código é executado três vezes, utilizando portas diferentes.
-
-### Agência 0
-
-```bash
-mvn spring-boot:run -Dspring-boot.run.arguments="--server.port=4093"
-```
-
-### Agência 1
-
-Em outro terminal:
-
-```bash
-mvn spring-boot:run -Dspring-boot.run.arguments="--server.port=4094"
-```
-
-### Agência 2
-
-Em outro terminal:
-
-```bash
-mvn spring-boot:run -Dspring-boot.run.arguments="--server.port=4095"
-```
-
-As três instâncias devem permanecer executando simultaneamente.
-
----
-
-# 🔐 Autenticação
-
-A API utiliza **JWT (JSON Web Token)** para autenticação.
-
-## Login
-
-Endpoint:
-
-```http
-POST /auth/login
-```
-
-Exemplo:
-
-```json
-{
-  "usuario": "admin",
-  "senha": "123456"
-}
-```
-
-Exemplo de requisição:
-
-```text
-http://localhost:4093/auth/login
-```
-
-A API retorna um token JWT.
-
-Nas demais requisições protegidas, o token deve ser enviado no cabeçalho:
-
-```http
-Authorization: Bearer <TOKEN>
-```
-
-### Credenciais acadêmicas
-
-```text
-Usuário: admin
-Senha: 123456
-```
-
-> As credenciais são utilizadas exclusivamente para fins acadêmicos no projeto.
-
----
-
-# 💳 Operações disponíveis
-
-## Contas
-
-### Criar conta
-
-```http
-POST /contas
-```
-
-Exemplo:
-
-```json
-{
-  "titular": "João Silva",
-  "saldo": 1000
-}
-```
-
-### Listar contas
-
-```http
-GET /contas
-```
-
-### Consultar conta
-
-```http
-GET /contas/{id}
-```
-
-### Atualizar conta
-
-```http
-PUT /contas/{id}
-```
-
-### Excluir conta
-
-```http
-DELETE /contas/{id}
-```
-
----
-
-## 💰 Depósito
-
-```http
-POST /contas/{id}/deposito
-```
-
-Exemplo:
-
-```json
-{
-  "valor": 500
-}
-```
-
----
-
-## 💸 Saque
-
-```http
-POST /contas/{id}/saque
-```
-
-Exemplo:
-
-```json
-{
-  "valor": 200
-}
-```
-
-A operação não permite:
-
-* valores menores ou iguais a zero;
-* saque superior ao saldo disponível.
-
----
-
-# 🔄 Transferências
-
-O sistema suporta dois tipos de transferência.
-
-## Transferência local
-
-Quando origem e destino pertencem à mesma agência, a operação é realizada localmente.
-
-Exemplo:
-
-```text
-Conta 0 → Conta 3
-```
-
-Ambas pertencem à Agência 0:
-
-```text
-0 % 3 = 0
-3 % 3 = 0
-```
-
----
-
-## Transferência entre agências
-
-Quando as contas pertencem a agências diferentes, as instâncias se comunicam através de HTTP.
-
-Exemplo:
-
-```text
-Agência 0
-Conta 0
-   │
-   │ HTTP
-   ▼
-Agência 1
-Conta 1
-```
-
-A transferência utiliza eventos distintos para representar o envio e o recebimento:
-
-```text
-TRANSFERENCIA_INTERAGENCIA_ENVIO
-TRANSFERENCIA_INTERAGENCIA_RECEBIMENTO
-```
-
-O timestamp de Lamport é enviado junto à comunicação para que a agência receptora possa atualizar seu relógio lógico.
-
----
-
-# ⏱️ Relógio de Lamport
-
-Cada agência possui um relógio lógico independente.
-
-Os eventos locais incrementam o relógio:
-
-```text
-L = L + 1
-```
-
-No envio de uma mensagem:
-
-```text
-L = L + 1
-```
-
-Ao receber uma mensagem com timestamp `T`:
-
-```text
-L = max(L, T) + 1
-```
-
-Isso permite estabelecer uma ordenação lógica dos eventos distribuídos.
-
-Exemplo:
-
-```text
-Agência 0                         Agência 1
-
-L = 5
-   │
-   │ envio (L = 6)
-   ├────────────────────────────►
-   │                              L = max(2,6)+1
-   │                              L = 7
-```
-
-O relógio de Lamport não representa necessariamente o horário real. Ele representa a **ordenação causal dos eventos**.
-
----
-
-# 📝 Registro de eventos
-
-As operações realizadas pelas agências são registradas em arquivos `.jsonl`.
-
-Exemplo:
-
-```json
-{
-  "agencia": "agencia-0",
-  "tipo": "CRIAR_CONTA",
-  "timestampLamport": 1,
-  "horaParede": "2026-09-07T..."
-}
-```
-
-Cada agência possui seu próprio arquivo de eventos.
-
-```text
-data/
-├── eventos-agencia-0.jsonl
-├── eventos-agencia-1.jsonl
-└── eventos-agencia-2.jsonl
-```
-
----
-
-# 🔀 Mesclagem dos logs
-
-O projeto possui o script:
-
-```text
-agencia/mesclar-logs.js
-```
-
-Ele reúne os eventos registrados pelas três agências e produz uma linha do tempo unificada, ordenada pelo timestamp lógico de Lamport.
-
-Para executar:
-
-```bash
-cd agencia
-node mesclar-logs.js
-```
-
-A saída permite analisar a ordem lógica dos eventos e identificar situações de concorrência entre as agências.
-
----
-
-# ❤️ Funcionalidade adicional
-
-Além das funcionalidades obrigatórias, o projeto possui um **health-check por agência**.
-
-Endpoint:
-
-```http
-GET /status
-```
-
-Exemplo:
-
-```json
-{
-  "agencia": "agencia-0",
-  "porta": 4093,
-  "status": "ONLINE",
-  "lamport": 18,
-  "quantidadeContas": 2
-}
-```
-
-A funcionalidade permite consultar:
-
-* agência responsável pela instância;
-* porta utilizada;
-* status da aplicação;
-* valor atual do relógio de Lamport;
-* quantidade de contas daquela agência.
-
-Como existem três instâncias independentes, esse endpoint facilita a observação do estado de cada agência durante os testes distribuídos.
-
----
-
-# ⚠️ Falha conhecida — Sprint 1
-
-O projeto mantém uma limitação definida para esta etapa.
-
-Em uma transferência entre agências, a conta de origem é debitada antes da comunicação com a agência de destino.
-
-Caso a agência de destino esteja indisponível após o débito, a operação retorna erro e o saldo da origem não é automaticamente revertido.
-
-Fluxo:
-
-```text
-Agência 0
-   │
-   │ 1. Debita origem
-   │
-   │ 2. Tenta comunicar
-   ▼
-Agência 1
-   X
-Indisponível
-```
-
-Resultado:
-
-```text
-TRANSFERENCIA_FALHOU
-```
-
-Essa inconsistência é uma limitação conhecida do Sprint 1 e será tratada posteriormente com mecanismos de transação distribuída, como **Two-Phase Commit (2PC)** ou **Saga**.
-
----
-
-# 🌐 Frontend
-
-O projeto possui uma interface web desenvolvida com HTML, CSS e JavaScript.
-
-A interface permite executar:
-
-* login;
-* consulta de conta;
-* depósito;
-* saque;
-* transferência local;
-* transferência entre agências;
-* tratamento de erros;
-* logout.
-
-O token JWT é armazenado no `localStorage` do navegador e enviado automaticamente nas requisições protegidas.
-
----
-
-## Executando o frontend
-
-Abra a pasta:
-
-```text
-frontend/
-```
-
-e execute o projeto utilizando o **Live Server** do VS Code.
-
-> Recomenda-se abrir o Live Server diretamente na pasta `frontend`, evitando que alterações nos arquivos de log do backend provoquem recarregamento automático da página.
-
-A interface estará disponível normalmente em:
-
-```text
-http://127.0.0.1:5500
-```
-
----
-
-# 🧪 Testes e evidências
-
-As evidências da execução do Sprint 1 estão organizadas em:
-
-```text
-evidencias/sprint1/
-```
-
-Entre os cenários documentados estão:
-
-* login;
-* autenticação sem token;
-* autenticação com token;
-* token expirado;
-* consulta de conta;
-* depósito;
-* saque;
-* transferência local;
-* transferência entre agências;
-* falha conhecida;
-* linha do tempo dos eventos;
-* funcionalidade adicional;
-* operações realizadas pelo frontend.
-
----
-
-# 📚 Documentação acadêmica
-
-As respostas e justificativas referentes às decisões de implementação estão disponíveis em:
-
-```text
-RESPOSTAS.md
-```
-
-O documento contém as respostas relacionadas a:
-
-* Relógio de Lamport;
-* transferências distribuídas;
-* consistência;
-* falha conhecida;
-* consolidação dos logs;
-* JWT;
-* autenticação e autorização;
-* arquitetura MVC;
-* funcionamento do frontend;
-* funcionalidade adicional.
-
----
-
-# 👨‍💻 Projeto acadêmico
-
-**Projeto:** ICEIBank — Sprint 1
-**Disciplina:** Laboratório de Desenvolvimento de Aplicações Móveis e Distribuídas
-**Curso:** Engenharia de Software
-**Instituição:** PUC Minas
-
----
-
-## 📄 Licença
-
-Projeto desenvolvido para fins acadêmicos.
+Projeto acadêmico, PUC Minas. O uso de IA está declarado em `RESPOSTAS.md`.

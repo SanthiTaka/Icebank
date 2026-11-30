@@ -293,3 +293,242 @@ Para fechar o ciclo de observabilidade, foi implementado o mecanismo de **Confir
 3. Se a conta não existir no destino, nenhuma confirmação é enviada e é registrado `CREDITO_REMOTO_FALHOU`.
 
 Essa funcionalidade proporciona visibilidade de ponta a ponta sobre a conclusão efetiva das transferências assíncronas no sistema distribuído.
+
+---
+
+# SPRINT 3
+
+> Algoritmo de Bully, heartbeat, histórico de lideranças, app Flutter e modo offline-first.
+> Código: `BullyService.java`, `BullyController.java`, `HistoricoLideranca.java`,
+> `CompararVetores.java`, `ContasController#sincronizarOperacaoPendente`, `app_mobile/`.
+
+### Continuidade (Sprints 1 e 2)
+
+A branch `sprint-2` tinha saído de um commit anterior às correções do Sprint 1. No começo do Sprint 3 foram restaurados:
+
+- a validação de partição (`id % 3`) e as mensagens de erro em JSON;
+- o extrato (`GET /contas/{id}/extrato`, a funcionalidade adicional do Sprint 1), agora com o carimbo do relógio vetorial;
+- criar conta e ver extrato no frontend web.
+
+O saque e o débito das transferências passaram a checar o saldo e debitar sob o mesmo `synchronized`. Antes, duas requisições simultâneas podiam passar juntas pela verificação de saldo.
+
+---
+
+## 10. Sprint 3 — Parte A: Eleição e coordenador (Seção 5.5)
+
+### 1. Por que o Bully sempre elege o processo de maior ID, e não o de menor? O resultado seria diferente (mas ainda correto) se a regra fosse invertida?
+
+A regra "maior ID vence" é só uma convenção de prioridade. O que o algoritmo precisa é de uma **ordem total e conhecida por todos** entre os processos. Cada agência conhece os IDs das outras (0, 1 e 2) e pergunta só às de prioridade maior. Assim, todas as agências ativas chegam à mesma resposta: a de maior prioridade que está viva.
+
+Com a regra invertida (menor ID vence), cada agência mandaria `ELEICAO` para as de ID menor. O resultado mudaria (a Agência 0 seria a líder), mas continuaria correto: todas convergiriam para o mesmo processo. O nome "Bully" (valentão) vem justamente de o mais "forte" sempre tomar a liderança.
+
+### 2. Mais de uma agência declarou `TORNOU_LIDER` durante a subida. Isso é bug ou comportamento esperado?
+
+É comportamento esperado. As agências sobem uma de cada vez, e cada Spring Boot leva alguns segundos para ficar pronto. Quando a Agência 0 sobe e dispara a eleição, a 1 e a 2 ainda não respondem. Pela regra 2, ninguém maior respondeu, então a 0 se declara líder. Depois a 1 sobe, faz a própria eleição, não recebe resposta da 2 (ainda subindo) e também declara `TORNOU_LIDER`. Por último a 2 sobe, vence e anuncia para todas.
+
+Foi tratado um caso em `receberCoordenador`: se chega um anúncio de uma agência com ID **menor** que o meu, eu registro `LIDER_ANUNCIADO_RECUSADO` e inicio uma eleição, porque estou viva e tenho prioridade. Isso garante a convergência mesmo que um anúncio "atrasado" de uma agência menor chegue por último. No `HistoricoLideranca` dá para ver a sequência `TORNOU_LIDER` 0 → 1 → 2 e depois o sistema estável na Agência 2.
+
+### 3. `/bully/eleicao` não tem autenticação. Isso é um problema de segurança real para este projeto?
+
+Neste projeto, rodando em `localhost` para fins didáticos, o risco é baixo. Mas em um sistema real seria um problema, sim. Qualquer processo que alcance a porta pode:
+
+- disparar eleições em sequência e gerar tráfego e logs (negação de serviço);
+- mandar um `POST /bully/coordenador` falso com `liderId: 2` enquanto a 2 está fora do ar. As agências menores passariam a acreditar nessa líder até o heartbeat falhar.
+
+No Sprint 4 a líder vai coordenar transações (2PC), e uma líder forjada passaria a ser crítica. As rotas `/bully/**` ficaram com `permitAll()` porque são chamadas agência-a-agência (como o consumidor RabbitMQ do Sprint 2) e porque o app consulta a líder antes do login. Em produção a proteção seria em outra camada: rede interna isolada, mTLS entre as agências ou um token de serviço (diferente do JWT de usuário) nas mensagens de eleição.
+
+---
+
+## 11. Sprint 3 — Parte B: Heartbeat e failover (Seção 6.4)
+
+### 1. E se o intervalo do heartbeat fosse muito curto (100 ms) ou muito longo (60 s)?
+
+- **Muito curto (100 ms):** a queda é detectada quase na hora, mas cada agência não-líder faz 10 requisições por segundo à líder. Isso gera carga constante na rede e na líder, e cresce com o número de agências. Também aumenta a chance de **falso positivo**: uma pausa curta (garbage collection, rede congestionada) já seria tratada como queda e dispararia eleições desnecessárias.
+- **Muito longo (60 s):** a rede quase não sofre, mas o sistema pode ficar até um minuto acreditando numa líder morta. No Sprint 4, isso significaria até 60 s sem coordenadora de transações.
+
+O padrão de 3 s com timeout de 1 s é um meio-termo. Os dois valores podem ser ajustados por variável de ambiente (`BULLY_HEARTBEAT_MS`, `BULLY_TIMEOUT_MS`, no `application.properties`) para testar os extremos sem recompilar.
+
+### 2. A agência derrubada que volta pode "tomar" a liderança de volta. Isso é desejável? Que problema prático isso pode causar?
+
+No Bully clássico, isso é a regra: ao voltar, a Agência 2 faz a própria eleição, ninguém maior responde, ela se declara líder e as outras aceitam (`receberCoordenador` aceita qualquer ID maior). Na maioria dos casos isso **não é desejável**: a liderança atual estava funcionando bem e a troca não traz nenhum benefício.
+
+O problema prático é uma troca de liderança no meio de uma operação importante. Por exemplo, no Sprint 4, a líder antiga está no meio de um 2PC quando a nova assume. Isso pode deixar uma transação "órfã", com participantes bloqueados esperando um coordenador que não existe mais. Também pode gerar dois coordenadores ao mesmo tempo durante a transição. Uma agência que cai e volta várias vezes (*flapping*) provocaria trocas em sequência.
+
+Sistemas reais evitam isso com:
+
+- **liderança estável:** quem volta só vira líder se não houver líder viva;
+- **mandatos/épocas** (como os *terms* do Raft) para descartar ordens de um líder antigo;
+- uma janela de "aquecimento" antes de a agência que voltou poder se candidatar.
+
+### 3. E se a rede estivesse lenta (resposta > 1 s) e não a agência fora do ar?
+
+O `TIMEOUT_MS` não consegue distinguir "morta" de "lenta". Num sistema assíncrono isso é impossível só com timeouts (é o resultado de Fischer, Lynch e Paterson, conhecido como FLP). Se a líder estiver viva mas responder em 1,5 s:
+
+- o heartbeat registra `LIDER_NAO_RESPONDEU`, esquece a líder e inicia eleição, mesmo com ela viva;
+- na eleição, a pergunta à agência de ID maior também estoura o timeout, e a agência menor se declara líder. Isso gera **dois líderes ao mesmo tempo** (*split brain*) até as mensagens lentas chegarem.
+
+No nosso código, quando o anúncio da agência menor finalmente chega à maior, ela recusa (`LIDER_ANUNCIADO_RECUSADO`) e convoca nova eleição. Isso corrige a situação, mas causa várias trocas de liderança. Atenuações possíveis: timeout maior que a latência típica, exigir várias falhas seguidas antes de declarar a líder morta, ou usar detectores de falha adaptativos (ex.: *phi accrual*).
+
+---
+
+## 12. Sprint 3 — Parte C: Histórico de lideranças (Seção 7.3)
+
+### 1. Quantas vezes a liderança mudou de mãos na "tempestade" da subida? Isso tem custo real, mesmo sem afetar o resultado final?
+
+Subindo as agências na ordem 0, 1, 2 com alguns segundos de intervalo, o `HistoricoLideranca` mostra **3 declarações `TORNOU_LIDER`** antes de estabilizar (Agência 0 → 1 → 2). Ou seja, a liderança troca de mãos **2 vezes** até chegar à líder definitiva. Se as três subirem quase juntas, aparecem menos declarações, mas mais `ELEICAO_RECEBIDA` cruzadas. O número exato está no resumo impresso no fim do script (print `historico-lideranca.png`).
+
+Isso tem custo, mesmo com o resultado final correto:
+
+- **Rede:** cada eleição gera até *n−1* mensagens `ELEICAO` e cada vitória gera *n−1* anúncios. No pior caso (a de menor ID começa), o Bully troca O(n²) mensagens.
+- **Tempo:** cada tentativa a uma agência fora do ar espera o timeout de 1 s.
+- **Relógio vetorial:** cada mensagem avança o vetor, o que neste projeto também afeta a sincronização offline (ver Parte E, pergunta 2).
+- **Disponibilidade:** durante a tempestade, quem consultar `/bully/lider` pode receber líderes diferentes.
+
+---
+
+## 13. Sprint 3 — Parte D: App Flutter (Seção 8.3)
+
+### 1. Como o app decide com que frequência consultar a líder? Que trade-off foi considerado?
+
+O `LiderancaService` usa um `Timer.periodic` de **3 s** (`Config.intervaloLideranca`), o mesmo intervalo do heartbeat do backend. O backend leva até cerca de 4 s (3 s + 1 s de timeout) para perceber uma queda. Consultar mais rápido que isso só mostraria a líder antiga por mais vezes, gastando bateria e dados. Consultar bem mais devagar (ex.: 30 s) deixaria a tela desatualizada durante a demonstração de failover.
+
+Cada consulta é leve (um GET pequeno, sem autenticação, com timeout de 1,5 s). Em produção, faria sentido pausar o polling com o app em segundo plano, ou trocar polling por *push* (WebSocket/FCM) disparado pela própria líder ao vencer uma eleição.
+
+### 2. Se duas agências respondessem líderes diferentes num momento de transição, como o app se comporta?
+
+O app consulta as 3 agências em paralelo e mostra a líder informada pela "agência preferida" (a última que respondeu). Se ela não responder, usa a próxima. Ele também guarda o que cada agência respondeu. Quando as ativas discordam, o painel mostra o aviso "as agências ainda não concordam sobre a líder (transição em andamento)", e cada chip indica quem aquela agência enxerga como líder.
+
+Não é um problema real para o app, porque a líder ainda é só informativa e a divergência se resolve sozinha: no próximo heartbeat (≤ 4 s) as agências convergem, e na rodada seguinte de polling o aviso some. Seria um problema se o app tomasse alguma decisão com base na líder (o que não acontece).
+
+### 3. Compare a arquitetura do app Flutter com a do frontend web do Sprint 1.
+
+**Reaproveitado (conceitos):**
+
+- a mesma API REST e os mesmos endpoints;
+- login JWT com o token guardado e reenviado no `Authorization: Bearer` (no web, `localStorage`; no app, Hive);
+- o mesmo tratamento de 401, que volta ao login com aviso;
+- mensagens de erro vindas do campo `erro` da API;
+- a mesma regra de partição `id % 3`.
+
+**Pensado de forma diferente:**
+
+- **Roteamento automático:** o app escolhe sozinho a agência pela conta, em vez do `<select>` de "agência de entrada" do web.
+- **Endereço do servidor:** no emulador, `localhost` é o próprio celular, então foi preciso usar `10.0.2.2` e liberar HTTP sem TLS no `AndroidManifest.xml` (`usesCleartextTraffic`).
+- **Rede instável:** a conexão móvel cai e volta, o que levou ao modo offline-first (cache, fila e sincronização), que não existe no web.
+- **Estado:** a separação ficou mais clara que no web. `ChangeNotifier`s (`BancoRepositorio`, `LiderancaService`, `Sessao`) fazem o papel de Model/Controller, e os widgets só desenham (View) via `ListenableBuilder`.
+- **Ciclo de vida:** o polling e a sincronização rodam em timers independentes da tela.
+
+---
+
+## 14. Sprint 3 — Parte E: Sincronização no backend (Seção 9.6)
+
+### 1. Por que comparar o vetor inteiro e não só verificar se o saldo mudou?
+
+Porque saldo igual não significa estado igual. Exemplo: enquanto o app estava offline, a conta recebeu um depósito de R$ 50 e teve um saque de R$ 50. O saldo final é o mesmo, mas aconteceram duas operações que o app não viu. Uma comparação por saldo diria "nada mudou" e aplicaria a operação pendente às cegas, problema clássico conhecido como **ABA**.
+
+O vetor registra **eventos**, não valores: cada operação incrementa a posição da agência. Por isso, qualquer coisa que tenha acontecido depois da leitura do app aparece como vetor diferente, mesmo que o saldo tenha voltado ao valor antigo. O vetor também detecta mudanças causadas por mensagens de outras agências (créditos via RabbitMQ entram com `aoReceber`, que avança o vetor), e não só por operações locais.
+
+### 2. Qualquer mudança no vetor da agência é tratada como conflito, mesmo em outra conta. Por que essa simplificação existe e o que tornaria a detecção mais precisa?
+
+O relógio vetorial é **por agência, não por conta**: há uma posição por processo, e qualquer evento da agência avança a mesma posição, seja em qualquer conta, seja uma mensagem de eleição do Bully. A agência não guarda "qual era o vetor da conta X", só o vetor global dela. Por isso, um depósito na conta 3 enquanto o app está offline com uma operação da conta 0 gera 409 na conta 0, um **falso conflito**. Foi justamente por isso que as leituras (GET de conta, listagem, `/bully/lider`) deixaram de incrementar o relógio: senão toda consulta de saldo invalidaria as operações pendentes de outros usuários.
+
+Para detectar conflitos por conta, o necessário seria:
+
+- guardar em cada conta o vetor (ou um número de versão) da **última operação que a alterou**, gravado junto com o saldo;
+- devolver esse vetor da conta no GET;
+- comparar o `vetorConhecido` com o vetor **daquela conta**.
+
+Isso é controle de concorrência otimista por registro, equivalente a um campo `version` ou ETag com `If-Match`.
+
+### 3. Na recusa (409), a agência devolve o estado atual. O app deve descartar, tentar de novo automaticamente ou perguntar à pessoa usuária?
+
+**Perguntar à pessoa usuária.** Num banco, a operação pendente foi uma decisão tomada com base no saldo que ela via naquele momento. Se o estado mudou, só ela sabe se a operação ainda faz sentido. Exemplo: ela ia sacar R$ 100 porque achava que tinha R$ 150, mas agora tem R$ 80.
+
+- Descartar sozinho perderia uma operação legítima.
+- Reaplicar sozinho com o vetor novo seria ignorar a detecção de conflito, o que a anularia.
+
+Por isso o app marca a operação como **CONFLITO**, mostra o saldo e o vetor reais devolvidos no 409, e oferece "Aplicar mesmo assim" ou "Descartar" (detalhes na Parte F). A exceção é automática e segura: depois de uma sincronização **bem-sucedida**, as próximas pendentes da mesma agência passam a usar o vetor devolvido. A agência acabou de confirmar que a única mudança foi a operação do próprio app.
+
+---
+
+## 15. Sprint 3 — Parte F: App offline-first (Seção 10.3)
+
+### 1. Qual biblioteca de armazenamento local foi escolhida e por quê?
+
+**Hive** (`hive` + `hive_flutter`), pelos motivos abaixo:
+
+- é chave-valor em Dart puro, rápido e sem configuração de esquema;
+- funciona no **Android e no Flutter web** (o `sqflite` não roda no Chrome, onde o app também é testado);
+- o volume de dados é pequeno: algumas contas e uma fila de operações.
+
+Para não depender de geração de código (`TypeAdapter` + `build_runner`), cada valor é gravado como **String JSON** numa única box (`token`, `host`, `contas`, `pendentes`, em `ArmazenamentoLocal`).
+
+Alternativas consideradas:
+
+- **sqflite:** SQL relacional, bom para consultas complexas, mas exagerado aqui e sem suporte web;
+- **Drift:** SQL com tipagem forte e suporte web, mas exige `build_runner`;
+- **shared_preferences:** simples, mas pensado para preferências pequenas, não para uma fila de operações.
+
+### 2. Na tarefa 5, o que aconteceu na tela quando a sincronização foi recusada?
+
+Ao reconectar, o app enviou a operação pendente para `/contas/{id}/sincronizar`, e a agência respondeu 409 porque o saldo tinha sido alterado pelo frontend web no meio-tempo. Na tela:
+
+1. apareceu um **SnackBar vermelho**: "Conflito: … não foi aplicado(a) — a conta mudou enquanto o app estava offline";
+2. o item na lista de pendentes ficou vermelho com o status **CONFLITO (409)**, mostrando o **saldo e o vetor reais** da conta devolvidos pela agência;
+3. o cartão de saldo passou a mostrar o saldo real (o cache foi atualizado com o `contaAtual` do 409) e deixou de somar a operação em conflito;
+4. a fila daquela agência ficou **parada atrás do conflito**, para preservar a ordem das operações;
+5. a pessoa escolhe **"Aplicar mesmo assim"** ou **"Descartar"**. Em "Aplicar mesmo assim", o app relê a conta e reenvia com o vetor atual.
+
+Essa abordagem deixa o conflito visível e põe a decisão com quem tem o contexto, sem perder a operação nem aplicá-la às cegas (ver Parte E, pergunta 3).
+
+### 3. Que risco a UI otimista traz para um app bancário e como o design o reduz?
+
+O risco é a pessoa **acreditar num saldo que não existe**: ela vê o depósito "feito" e toma decisões com base nele (sai de casa contando com o dinheiro, faz outro saque) quando, na verdade, a operação ainda pode ser recusada por conflito ou saldo insuficiente.
+
+O design reduz esse risco assim:
+
+- o saldo provisório aparece em **laranja e itálico**, com o texto "Provisório: N operação(ões) pendente(s)" e o **último saldo confirmado pela agência** logo abaixo;
+- o indicador no topo mostra "Offline · N pend.";
+- cada pendente tem status visível (PENDENTE / CONFLITO / RECUSADA);
+- **saques e transferências offline são recusados localmente** se deixariam o saldo provisório negativo, para não empilhar débitos sobre um saldo incerto;
+- só uma conta já lida online pode ser operada offline, porque é preciso ter o `vetorAtual`;
+- a confirmação de verdade é sempre do backend: nada é dado como concluído sem o 200 do `/sincronizar`, e a fila é persistida (sobrevive a fechar o app e a um 401).
+
+---
+
+## 16. Sprint 3 — Funcionalidade Adicional
+
+### Painel de saúde do cluster: agências ativas e histórico de lideranças
+
+**Backend:** novo endpoint `GET /bully/status` (público, leitura pura, não avança o relógio):
+
+```json
+{
+  "idAgencia": 1,
+  "liderAtual": 2,
+  "eleicaoEmAndamento": false,
+  "vetorAtual": [4, 9, 7],
+  "historicoLideres": [
+    { "horario": "2026-11-30T14:02:11Z", "de": null, "para": 2 },
+    { "horario": "2026-11-30T14:01:58Z", "de": 2,    "para": null }
+  ]
+}
+```
+
+O `BullyService` registra cada troca de líder vista pela agência (inclusive "sem líder" quando o heartbeat falha) e guarda as últimas 20.
+
+**App:** o painel de liderança consulta as 3 agências em paralelo a cada 3 s e mostra:
+
+- quantas e quais agências estão no ar (chips verde/vermelho), com a líder destacada;
+- quem cada agência ativa enxerga como líder, com um **aviso de divergência** durante a janela de transição de um failover;
+- o **histórico de lideranças** (ex.: "Agência 2 → sem líder → Agência 1").
+
+**Por que esta funcionalidade:** o painel básico só diz quem é a líder segundo uma agência. Na demonstração do failover, o que ajuda a entender o algoritmo é ver a agência cair, as outras ficarem alguns segundos discordando e depois convergirem. A funcionalidade mostra isso na tela, em tempo real. As perguntas 8.3.2 (divergência) e 7.3.1 (trocas de liderança) ficam observáveis direto no app. Ela também reaproveita a exigência de "tentar outra agência" do polling: como as 3 são consultadas, o app sabe quais estão vivas.
+
+Evidência: `evidencias/sprint3/funcionalidade-adicional.png`.
+
+---
+
+## Declaração de uso de IA (Sprint 3)
+
+Este sprint foi desenvolvido com apoio do Claude (Anthropic), usado para analisar o código dos Sprints 1 e 2, propor e redigir a implementação (backend Java e app Flutter) e revisar as respostas acima. Todo o código foi revisado, executado e testado por mim (prints em `evidencias/sprint3/`), e sei explicar e defender cada trecho entregue.
