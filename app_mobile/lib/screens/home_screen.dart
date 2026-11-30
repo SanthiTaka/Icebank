@@ -8,6 +8,7 @@ import '../services/banco_repositorio.dart';
 import '../services/lideranca_service.dart';
 import '../services/sessao.dart';
 import '../widgets/painel_lideranca.dart';
+import '../widgets/painel_pendentes.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({
@@ -44,7 +45,15 @@ class _HomeScreenState extends State<HomeScreen> {
   BancoRepositorio get _banco => widget.banco;
 
   @override
+  void initState() {
+    super.initState();
+    // avisos vindos da sincronização em segundo plano (ex.: conflito 409)
+    _banco.aoAvisar = (mensagem) => _mostrar(mensagem, erro: true);
+  }
+
+  @override
   void dispose() {
+    _banco.aoAvisar = null;
     for (final c in [
       _idConsulta,
       _idOperacao,
@@ -203,6 +212,10 @@ class _HomeScreenState extends State<HomeScreen> {
       appBar: AppBar(
         title: const Text('ICEIBank'),
         actions: [
+          ListenableBuilder(
+            listenable: _banco,
+            builder: (context, _) => _IndicadorConexao(banco: _banco),
+          ),
           IconButton(
             tooltip: 'Sair',
             onPressed: widget.sessao.logout,
@@ -225,7 +238,11 @@ class _HomeScreenState extends State<HomeScreen> {
             const SizedBox(height: 8),
             _cartaoOperacoes(context),
             const SizedBox(height: 8),
+            PainelPendentes(banco: _banco),
+            const SizedBox(height: 8),
             _cartaoCriarConta(context),
+            const SizedBox(height: 8),
+            _cartaoEventos(context),
           ],
         ),
       ),
@@ -268,15 +285,15 @@ class _HomeScreenState extends State<HomeScreen> {
                   const SizedBox(height: 12),
                   _ResumoConta(
                     conta: conta,
-                    saldoProvisorio: conta.saldo,
-                    pendentes: 0,
-                    lidaOnline: _contaLidaOnline,
+                    saldoProvisorio: _banco.saldoProvisorio(conta.id)!,
+                    pendentes: _banco.pendentesDaConta(conta.id).length,
+                    lidaOnline: _contaLidaOnline && _banco.online,
                   ),
                 ],
                 if (_banco.contasEmCache.isNotEmpty) ...[
                   const SizedBox(height: 12),
                   Text(
-                    'Contas consultadas (toque para abrir):',
+                    'Contas no cache local (toque para abrir):',
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
                   Wrap(
@@ -390,6 +407,29 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
     );
   }
+
+  Widget _cartaoEventos(BuildContext context) {
+    return Card(
+      child: ListenableBuilder(
+        listenable: _banco,
+        builder: (context, _) => ExpansionTile(
+          title: Text('Log de sincronização (${_banco.eventos.length})'),
+          childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+          children: [
+            if (_banco.eventos.isEmpty) const Text('Nada por enquanto.'),
+            for (final e in _banco.eventos)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Padding(
+                  padding: const EdgeInsets.only(bottom: 4),
+                  child: Text(e, style: Theme.of(context).textTheme.bodySmall),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 class _ResumoConta extends StatelessWidget {
@@ -450,6 +490,34 @@ class _ResumoConta extends StatelessWidget {
             style: estilo.bodySmall,
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _IndicadorConexao extends StatelessWidget {
+  const _IndicadorConexao({required this.banco});
+
+  final BancoRepositorio banco;
+
+  @override
+  Widget build(BuildContext context) {
+    final pendentes = banco.quantidadePendentes;
+    final online = banco.online;
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 4),
+      child: Chip(
+        avatar: Icon(
+          online ? Icons.wifi : Icons.wifi_off,
+          size: 18,
+          color: online ? Colors.green.shade800 : Colors.red.shade800,
+        ),
+        label: Text(
+          online
+              ? (pendentes > 0 ? 'Online · $pendentes pend.' : 'Online')
+              : 'Offline · $pendentes pend.',
+        ),
       ),
     );
   }

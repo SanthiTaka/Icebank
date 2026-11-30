@@ -52,6 +52,8 @@ class _LoginScreenState extends State<LoginScreen> {
         senha: _senha.text,
       );
       widget.lideranca.consultar();
+      // a fila offline guardada volta a sincronizar com o novo token
+      await widget.banco.sincronizar();
     } on ApiException catch (e) {
       setState(() => _erro = e.mensagem);
     } on OfflineException catch (e) {
@@ -63,6 +65,8 @@ class _LoginScreenState extends State<LoginScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final pendentes = widget.banco.pendentes.length;
+
     return Scaffold(
       appBar: AppBar(title: const Text('ICEIBank - Login')),
       body: ListView(
@@ -76,6 +80,14 @@ class _LoginScreenState extends State<LoginScreen> {
               child: Padding(
                 padding: const EdgeInsets.all(12),
                 child: Text(widget.sessao.aviso!),
+              ),
+            ),
+          if (pendentes > 0)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Text(
+                '$pendentes operação(ões) offline guardada(s) neste aparelho - '
+                'serão sincronizadas depois do login.',
               ),
             ),
           TextField(

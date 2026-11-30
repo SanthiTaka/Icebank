@@ -30,7 +30,8 @@ Future<void> main() async {
   );
   final lideranca = LiderancaService(api);
 
-  // 3) polling da líder atual (painel de liderança)
+  // 3) conectividade + sincronização automática, e polling da líder
+  await banco.iniciar();
   lideranca.iniciar();
 
   runApp(IceibankApp(sessao: sessao, banco: banco, lideranca: lideranca));
