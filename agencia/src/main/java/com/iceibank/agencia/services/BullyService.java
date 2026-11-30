@@ -6,8 +6,14 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Deque;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -74,6 +80,14 @@ public class BullyService {
             new AtomicBoolean(false);
 
     private Integer liderAtual = null;
+
+    /*
+     * Funcionalidade adicional (Sprint 3): últimas trocas de liderança vistas
+     * por esta agência, expostas em GET /bully/status para o app.
+     */
+    private static final int TAMANHO_HISTORICO = 20;
+    private final Deque<Map<String, Object>> historicoLideres =
+            new ArrayDeque<>();
 
     public BullyService(
             @Value("${server.port:4093}") int porta,
@@ -192,7 +206,30 @@ public class BullyService {
     }
 
     private synchronized void definirLider(Integer novoLider) {
+        if (!Objects.equals(liderAtual, novoLider)) {
+            registrarTroca(liderAtual, novoLider);
+        }
         liderAtual = novoLider;
+    }
+
+    private void registrarTroca(Integer anterior, Integer novo) {
+        Map<String, Object> troca = new LinkedHashMap<>();
+        troca.put("horario", Instant.now().toString());
+        troca.put("de", anterior);
+        troca.put("para", novo);
+        historicoLideres.addFirst(troca);
+        while (historicoLideres.size() > TAMANHO_HISTORICO) {
+            historicoLideres.removeLast();
+        }
+    }
+
+    /** Trocas de liderança mais recentes primeiro (null = sem líder). */
+    public synchronized List<Map<String, Object>> obterHistorico() {
+        return new ArrayList<>(historicoLideres);
+    }
+
+    public boolean eleicaoEmAndamento() {
+        return eleicaoEmAndamento.get();
     }
 
     /*
@@ -201,6 +238,7 @@ public class BullyService {
      */
     private synchronized void esquecerLiderSeAindaFor(Integer liderQueFalhou) {
         if (liderQueFalhou.equals(liderAtual)) {
+            registrarTroca(liderAtual, null);
             liderAtual = null;
         }
     }

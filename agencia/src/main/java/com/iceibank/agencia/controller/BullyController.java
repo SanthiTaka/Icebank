@@ -13,15 +13,21 @@ import org.springframework.web.bind.annotation.RestController;
 import com.iceibank.agencia.config.AgenciaConfig;
 import com.iceibank.agencia.model.BullyMensagem;
 import com.iceibank.agencia.services.BullyService;
+import com.iceibank.agencia.services.RelogioVetorial;
 
 @RestController
 @RequestMapping("/bully")
 public class BullyController {
 
     private final BullyService bullyService;
+    private final RelogioVetorial relogioVetorial;
 
-    public BullyController(BullyService bullyService) {
+    public BullyController(
+            BullyService bullyService,
+            RelogioVetorial relogioVetorial
+    ) {
         this.bullyService = bullyService;
+        this.relogioVetorial = relogioVetorial;
     }
 
     private static boolean vetorValido(int[] vetor) {
@@ -68,6 +74,24 @@ public class BullyController {
         Map<String, Object> resposta = new LinkedHashMap<>();
         resposta.put("idAgencia", bullyService.obterIdAgencia());
         resposta.put("liderAtual", bullyService.obterLiderAtual());
+
+        return ResponseEntity.ok(resposta);
+    }
+
+    /**
+     * Funcionalidade adicional (Sprint 3): estado do Bully nesta agência,
+     * usado pelo painel "saúde do cluster" do app. Leitura pura: não
+     * incrementa o relógio vetorial.
+     */
+    @GetMapping("/status")
+    public ResponseEntity<Map<String, Object>> consultarStatus() {
+
+        Map<String, Object> resposta = new LinkedHashMap<>();
+        resposta.put("idAgencia", bullyService.obterIdAgencia());
+        resposta.put("liderAtual", bullyService.obterLiderAtual());
+        resposta.put("eleicaoEmAndamento", bullyService.eleicaoEmAndamento());
+        resposta.put("vetorAtual", relogioVetorial.obterVetorAtual());
+        resposta.put("historicoLideres", bullyService.obterHistorico());
 
         return ResponseEntity.ok(resposta);
     }
