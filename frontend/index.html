@@ -12,7 +12,6 @@
   </head>
 
   <body>
-    ```
     <main>
       <h1>ICEIBank</h1>
 
@@ -59,6 +58,26 @@
 
         <hr />
 
+        <!-- CRIAR CONTA -->
+
+        <h3>Criar conta</h3>
+
+        <div id="criar-conta-form">
+          <input type="text" id="criar-titular" placeholder="Nome do titular" />
+          <input
+            type="number"
+            id="criar-saldo"
+            placeholder="Saldo inicial"
+            step="0.01"
+            min="0"
+          />
+          <button type="button" id="criar-conta-button">Criar Conta</button>
+        </div>
+
+        <div id="criar-conta-resultado"></div>
+
+        <hr />
+
         <!-- CONSULTA -->
 
         <h3>Consultar conta</h3>
@@ -70,6 +89,19 @@
         </div>
 
         <div id="conta-resultado"></div>
+
+        <hr />
+
+        <!-- EXTRATO (funcionalidade adicional do Sprint 1) -->
+
+        <h3>Extrato bancário</h3>
+
+        <div id="extrato-form">
+          <input type="number" id="extrato-id" placeholder="ID da conta" />
+          <button type="button" id="extrato-button">Ver Extrato</button>
+        </div>
+
+        <div id="extrato-resultado"></div>
 
         <hr />
 
@@ -150,6 +182,5 @@
     </main>
 
     <script src="./script.js"></script>
-    ```
   </body>
 </html>

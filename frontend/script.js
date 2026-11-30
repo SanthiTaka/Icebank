@@ -350,14 +350,114 @@ transferenciaButton.addEventListener("click", async () => {
   }
 });
 
+// =====================================================
+// CRIAR CONTA (restaurado do Sprint 1)
+// =====================================================
+
+const criarContaButton = document.getElementById("criar-conta-button");
+const criarContaResultado = document.getElementById("criar-conta-resultado");
+
+criarContaButton.addEventListener("click", async () => {
+  const titular = document.getElementById("criar-titular").value.trim();
+  const saldo = Number(document.getElementById("criar-saldo").value);
+
+  if (!titular) {
+    mostrarMensagem(criarContaResultado, "Informe o nome do titular.");
+    return;
+  }
+
+  if (isNaN(saldo) || saldo < 0) {
+    mostrarMensagem(criarContaResultado, "Informe um saldo inicial válido.");
+    return;
+  }
+
+  try {
+    const conta = await fazerRequisicao(`${obterUrlBase()}/contas`, {
+      method: "POST",
+      body: JSON.stringify({ titular: titular, saldo: saldo }),
+    });
+
+    criarContaResultado.innerHTML = `
+      <strong>Conta criada com sucesso!</strong><br>
+      ID: ${conta.id}<br>
+      Titular: ${conta.titular}<br>
+      Saldo inicial: R$ ${Number(conta.saldo).toFixed(2)}
+    `;
+    criarContaResultado.style.color = "green";
+    document.getElementById("criar-titular").value = "";
+    document.getElementById("criar-saldo").value = "";
+  } catch (erro) {
+    mostrarMensagem(criarContaResultado, erro.message);
+  }
+});
+
+// =====================================================
+// EXTRATO (funcionalidade adicional do Sprint 1,
+// agora com o carimbo do relógio vetorial)
+// =====================================================
+
+const extratoButton = document.getElementById("extrato-button");
+const extratoResultado = document.getElementById("extrato-resultado");
+
+extratoButton.addEventListener("click", async () => {
+  const id = document.getElementById("extrato-id").value;
+
+  if (!id) {
+    mostrarMensagem(extratoResultado, "Informe o ID da conta.");
+    return;
+  }
+
+  try {
+    const dados = await fazerRequisicao(
+      `${obterUrlBase()}/contas/${id}/extrato`,
+      { method: "GET" },
+    );
+
+    const celula = 'style="padding: 4px; border: 1px solid #ccc;"';
+
+    let html = `
+      <strong>Extrato da Conta ${dados.idConta} (${dados.titular})</strong><br>
+      Saldo atual: R$ ${Number(dados.saldoAtual).toFixed(2)} |
+      Vetor atual da agência: ${JSON.stringify(dados.vetorAtual)}<br>
+      <table style="width: 100%; border-collapse: collapse; margin-top: 8px;">
+        <thead>
+          <tr style="background-color: #f0f0f0; text-align: left;">
+            <th ${celula}>Vetor</th>
+            <th ${celula}>Tipo</th>
+            <th ${celula}>Valor</th>
+            <th ${celula}>Saldo após</th>
+            <th ${celula}>Data/Hora</th>
+          </tr>
+        </thead>
+        <tbody>
+    `;
+
+    if (dados.transacoes && dados.transacoes.length > 0) {
+      for (const t of dados.transacoes) {
+        html += `
+          <tr>
+            <td ${celula}>${JSON.stringify(t.timestampVetorial)}</td>
+            <td ${celula}>${t.tipo}</td>
+            <td ${celula}>R$ ${Number(t.valor).toFixed(2)}</td>
+            <td ${celula}>R$ ${Number(t.saldoApos).toFixed(2)}</td>
+            <td ${celula}>${new Date(t.dataHora).toLocaleTimeString()}</td>
+          </tr>
+        `;
+      }
+    } else {
+      html += `<tr><td colspan="5" ${celula}>Nenhuma transação registrada.</td></tr>`;
+    }
+
+    html += `</tbody></table>`;
+    extratoResultado.innerHTML = html;
+    extratoResultado.style.color = "black";
+  } catch (erro) {
+    mostrarMensagem(extratoResultado, erro.message);
+  }
+});
+
 if (obterToken()) {
   mostrarBanco();
 }
 
-window.addEventListener("beforeunload", () => {
-  console.log("A PÁGINA ESTÁ SENDO RECARREGADA");
-});
 
-window.addEventListener("beforeunload", () => {
-  console.log("A PÁGINA ESTÁ SENDO RECARREGADA");
-});

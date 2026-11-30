@@ -53,14 +53,15 @@ public class SecurityConfig {
                 )
                 )
                 .authorizeHttpRequests(auth -> auth
-    .requestMatchers(
-        "/auth/login",
-        "/bully/**"
-    ).permitAll()
-    .anyRequest()
-    .authenticated()
-)
-                
+                // /bully/** fica aberto: as agências trocam mensagens de
+                // eleição/coordenador/heartbeat entre si sem token, e o app
+                // consulta a líder atual antes mesmo do login (ver RESPOSTAS.md,
+                // Sprint 3, Parte A, pergunta 3).
+                .requestMatchers("/auth/login", "/bully/**")
+                .permitAll()
+                .anyRequest()
+                .authenticated()
+                )
                 .oauth2ResourceServer(oauth2
                         -> oauth2.jwt(jwt -> {
                 })

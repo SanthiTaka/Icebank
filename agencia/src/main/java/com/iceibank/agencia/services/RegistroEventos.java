@@ -23,11 +23,16 @@ public class RegistroEventos {
             @Value("${server.port:4093}") int porta
     ) throws IOException {
 
-        int agencia = porta - 4093;
+        int agencia = porta - com.iceibank.agencia.config.AgenciaConfig.PORTA_BASE;
 
         this.nomeAgencia = "agencia-" + agencia;
 
-        Path pastaDados = Paths.get("data");
+        Path pastaDados;
+        if (Files.exists(Paths.get("agencia"))) {
+            pastaDados = Paths.get("agencia", "data");
+        } else {
+            pastaDados = Paths.get("data");
+        }
 
         Files.createDirectories(pastaDados);
 
@@ -36,7 +41,7 @@ public class RegistroEventos {
         );
     }
 
-    public Map<String, Object> registrar(
+    public synchronized Map<String, Object> registrar(
             String tipo,
             int[] timestampVetorial,
             Map<String, Object> detalhes

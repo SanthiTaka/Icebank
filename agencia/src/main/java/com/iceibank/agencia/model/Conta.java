@@ -1,10 +1,24 @@
 package com.iceibank.agencia.model;
 
+import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+
 public class Conta {
 
     private Long id;
     private String titular;
     private double saldo;
+
+    /*
+     * Histórico de transações da conta (funcionalidade adicional do Sprint 1,
+     * restaurada no Sprint 3). Cada item guarda o carimbo do relógio vetorial
+     * do evento que alterou a conta.
+     */
+    private final List<Map<String, Object>> transacoes =
+            new CopyOnWriteArrayList<>();
 
     public Conta() {
     }
@@ -37,5 +51,23 @@ public class Conta {
 
     public void setSaldo(double saldo) {
         this.saldo = saldo;
+    }
+
+    public List<Map<String, Object>> getTransacoes() {
+        return transacoes;
+    }
+
+    public void registrarTransacao(
+            String tipo,
+            double valor,
+            int[] timestampVetorial
+    ) {
+        Map<String, Object> transacao = new LinkedHashMap<>();
+        transacao.put("tipo", tipo);
+        transacao.put("valor", valor);
+        transacao.put("timestampVetorial", timestampVetorial.clone());
+        transacao.put("dataHora", Instant.now().toString());
+        transacao.put("saldoApos", saldo);
+        transacoes.add(transacao);
     }
 }

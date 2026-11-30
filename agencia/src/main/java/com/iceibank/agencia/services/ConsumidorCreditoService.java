@@ -94,6 +94,12 @@ public class ConsumidorCreditoService {
                         + mensagem.getValor()
         );
 
+        conta.registrarTransacao(
+                "TRANSFERENCIA_CREDITO_REMOTO",
+                mensagem.getValor(),
+                timestampVetorial
+        );
+
         registroEventos.registrar(
                 "TRANSFERENCIA_CREDITO_REMOTO",
                 timestampVetorial,
