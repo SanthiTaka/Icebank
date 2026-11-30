@@ -23,7 +23,7 @@ public class RegistroEventos {
             @Value("${server.port:4093}") int porta
     ) throws IOException {
 
-        int agencia = porta - 4093;
+        int agencia = porta - com.iceibank.agencia.config.AgenciaConfig.PORTA_BASE;
 
         this.nomeAgencia = "agencia-" + agencia;
 

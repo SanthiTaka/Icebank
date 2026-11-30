@@ -1,6 +1,7 @@
 package com.iceibank.agencia.controller;
 
 import java.io.IOException;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -38,27 +39,75 @@ public class ContasController {
         this.registroEventos = registroEventos;
     }
 
+    // =====================================================
+    // Auxiliares
+    // =====================================================
+
+    private static ResponseEntity<Map<String, Object>> erro(
+            HttpStatus status,
+            String mensagem
+    ) {
+        Map<String, Object> corpo = new LinkedHashMap<>();
+        corpo.put("erro", mensagem);
+        return ResponseEntity.status(status).body(corpo);
+    }
+
+    private ResponseEntity<Map<String, Object>> erroParticao(Long id) {
+        return erro(
+                HttpStatus.BAD_REQUEST,
+                "Conta " + id + " não pertence a esta agência."
+        );
+    }
+
+    private static Double lerValor(Map<String, Object> dados) {
+        Object valor = dados == null ? null : dados.get("valor");
+        if (!(valor instanceof Number numero)) {
+            return null;
+        }
+        return numero.doubleValue();
+    }
+
+    // =====================================================
+    // CRUD
+    // =====================================================
+
     @PostMapping
-    public ResponseEntity<Conta> criarConta(
+    public ResponseEntity<?> criarConta(
             @RequestBody Conta conta
     ) throws IOException {
 
         if (conta.getSaldo() < 0) {
-            return ResponseEntity.badRequest().build();
+            return erro(
+                    HttpStatus.BAD_REQUEST,
+                    "O saldo inicial não pode ser negativo."
+            );
         }
 
-        int[] timestampVetorial =
-                relogioVetorial.eventoLocal();
+        Conta contaCriada;
+        int[] timestampVetorial;
 
-        Conta contaCriada =
-                contasService.criar(conta);
+        try {
+            contaCriada = contasService.criar(conta);
+        } catch (IllegalArgumentException e) {
+            return erro(HttpStatus.BAD_REQUEST, e.getMessage());
+        } catch (IllegalStateException e) {
+            return erro(HttpStatus.CONFLICT, e.getMessage());
+        }
+
+        timestampVetorial = relogioVetorial.eventoLocal();
+
+        contaCriada.registrarTransacao(
+                "CRIAR_CONTA",
+                contaCriada.getSaldo(),
+                timestampVetorial
+        );
 
         registroEventos.registrar(
                 "CRIAR_CONTA",
                 timestampVetorial,
                 Map.of(
                         "idConta", contaCriada.getId(),
-                        "titular", contaCriada.getTitular(),
+                        "titular", String.valueOf(contaCriada.getTitular()),
                         "saldo", contaCriada.getSaldo()
                 )
         );
@@ -79,31 +128,45 @@ public class ContasController {
     }
 
     @GetMapping("/{id}")
-    public ResponseEntity<Conta> buscarConta(
+    public ResponseEntity<?> buscarConta(
             @PathVariable Long id
     ) {
+
+        if (!contasService.pertenceAEstaAgencia(id)) {
+            return erroParticao(id);
+        }
 
         relogioVetorial.eventoLocal();
 
         Conta conta = contasService.buscar(id);
 
         if (conta == null) {
-            return ResponseEntity.notFound().build();
+            return erro(
+                    HttpStatus.NOT_FOUND,
+                    "Conta não encontrada nesta agência."
+            );
         }
 
         return ResponseEntity.ok(conta);
     }
 
     @PutMapping("/{id}")
-    public ResponseEntity<Conta> atualizarConta(
+    public ResponseEntity<?> atualizarConta(
             @PathVariable Long id,
             @RequestBody Conta dados
     ) throws IOException {
 
+        if (!contasService.pertenceAEstaAgencia(id)) {
+            return erroParticao(id);
+        }
+
         Conta conta = contasService.buscar(id);
 
         if (conta == null) {
-            return ResponseEntity.notFound().build();
+            return erro(
+                    HttpStatus.NOT_FOUND,
+                    "Conta não encontrada nesta agência."
+            );
         }
 
         int[] timestampVetorial =
@@ -117,7 +180,7 @@ public class ContasController {
                 timestampVetorial,
                 Map.of(
                         "idConta", id,
-                        "titular", contaAtualizada.getTitular()
+                        "titular", String.valueOf(contaAtualizada.getTitular())
                 )
         );
 
@@ -125,14 +188,21 @@ public class ContasController {
     }
 
     @DeleteMapping("/{id}")
-    public ResponseEntity<Void> excluirConta(
+    public ResponseEntity<?> excluirConta(
             @PathVariable Long id
     ) throws IOException {
+
+        if (!contasService.pertenceAEstaAgencia(id)) {
+            return erroParticao(id);
+        }
 
         Conta conta = contasService.excluir(id);
 
         if (conta == null) {
-            return ResponseEntity.notFound().build();
+            return erro(
+                    HttpStatus.NOT_FOUND,
+                    "Conta não encontrada nesta agência."
+            );
         }
 
         int[] timestampVetorial =
@@ -149,22 +219,34 @@ public class ContasController {
         return ResponseEntity.noContent().build();
     }
 
+    // =====================================================
+    // Depósito e saque
+    // =====================================================
+
     @PostMapping("/{id}/deposito")
-    public ResponseEntity<Conta> depositar(
+    public ResponseEntity<?> depositar(
             @PathVariable Long id,
-            @RequestBody Map<String, Double> dados
+            @RequestBody Map<String, Object> dados
     ) throws IOException {
 
-        Double valor = dados.get("valor");
-
-        if (valor == null || valor <= 0) {
-            return ResponseEntity.badRequest().build();
+        if (!contasService.pertenceAEstaAgencia(id)) {
+            return erroParticao(id);
         }
 
-        Conta conta = contasService.buscar(id);
+        Double valor = lerValor(dados);
 
-        if (conta == null) {
-            return ResponseEntity.notFound().build();
+        if (valor == null || valor <= 0) {
+            return erro(
+                    HttpStatus.BAD_REQUEST,
+                    "Valor de depósito inválido."
+            );
+        }
+
+        if (contasService.buscar(id) == null) {
+            return erro(
+                    HttpStatus.NOT_FOUND,
+                    "Conta não encontrada nesta agência."
+            );
         }
 
         int[] timestampVetorial =
@@ -172,6 +254,12 @@ public class ContasController {
 
         Conta contaAtualizada =
                 contasService.depositar(id, valor);
+
+        contaAtualizada.registrarTransacao(
+                "DEPOSITO",
+                valor,
+                timestampVetorial
+        );
 
         registroEventos.registrar(
                 "DEPOSITO",
@@ -188,34 +276,50 @@ public class ContasController {
     }
 
     @PostMapping("/{id}/saque")
-    public ResponseEntity<Conta> sacar(
+    public ResponseEntity<?> sacar(
             @PathVariable Long id,
-            @RequestBody Map<String, Double> dados
+            @RequestBody Map<String, Object> dados
     ) throws IOException {
 
-        Double valor = dados.get("valor");
+        if (!contasService.pertenceAEstaAgencia(id)) {
+            return erroParticao(id);
+        }
+
+        Double valor = lerValor(dados);
 
         if (valor == null || valor <= 0) {
-            return ResponseEntity.badRequest().build();
+            return erro(
+                    HttpStatus.BAD_REQUEST,
+                    "Valor de saque inválido."
+            );
         }
 
-        Conta conta = contasService.buscar(id);
-
-        if (conta == null) {
-            return ResponseEntity.notFound().build();
+        if (contasService.buscar(id) == null) {
+            return erro(
+                    HttpStatus.NOT_FOUND,
+                    "Conta não encontrada nesta agência."
+            );
         }
 
-        if (conta.getSaldo() < valor) {
-            return ResponseEntity
-                    .status(HttpStatus.BAD_REQUEST)
-                    .build();
+        // checagem de saldo + débito atômicos dentro do service
+        Conta contaAtualizada =
+                contasService.sacar(id, valor);
+
+        if (contaAtualizada == null) {
+            return erro(
+                    HttpStatus.BAD_REQUEST,
+                    "Saldo insuficiente."
+            );
         }
 
         int[] timestampVetorial =
                 relogioVetorial.eventoLocal();
 
-        Conta contaAtualizada =
-                contasService.sacar(id, valor);
+        contaAtualizada.registrarTransacao(
+                "SAQUE",
+                valor,
+                timestampVetorial
+        );
 
         registroEventos.registrar(
                 "SAQUE",
@@ -229,5 +333,39 @@ public class ContasController {
         );
 
         return ResponseEntity.ok(contaAtualizada);
+    }
+
+    // =====================================================
+    // Extrato (funcionalidade adicional do Sprint 1,
+    // restaurada e adaptada ao relógio vetorial)
+    // =====================================================
+
+    @GetMapping("/{id}/extrato")
+    public ResponseEntity<?> obterExtrato(
+            @PathVariable Long id
+    ) {
+
+        if (!contasService.pertenceAEstaAgencia(id)) {
+            return erroParticao(id);
+        }
+
+        Conta conta = contasService.buscar(id);
+
+        if (conta == null) {
+            return erro(
+                    HttpStatus.NOT_FOUND,
+                    "Conta não encontrada nesta agência."
+            );
+        }
+
+        Map<String, Object> extrato = new LinkedHashMap<>();
+        extrato.put("idConta", conta.getId());
+        extrato.put("titular", conta.getTitular());
+        extrato.put("saldoAtual", conta.getSaldo());
+        extrato.put("agencia", contasService.getIdAgencia());
+        extrato.put("vetorAtual", relogioVetorial.getVetorAtual());
+        extrato.put("transacoes", conta.getTransacoes());
+
+        return ResponseEntity.ok(extrato);
     }
 }

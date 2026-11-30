@@ -151,6 +151,12 @@ public class TransferenciasController {
                     contaOrigem.getSaldo() - valor
             );
 
+            contaOrigem.registrarTransacao(
+                    "TRANSFERENCIA_DEBITO",
+                    valor,
+                    vetorDebito
+            );
+
             registroEventos.registrar(
                     "TRANSFERENCIA_DEBITO",
                     vetorDebito,
@@ -168,6 +174,12 @@ public class TransferenciasController {
 
             contaDestino.setSaldo(
                     contaDestino.getSaldo() + valor
+            );
+
+            contaDestino.registrarTransacao(
+                    "TRANSFERENCIA_CREDITO",
+                    valor,
+                    vetorCredito
             );
 
             registroEventos.registrar(
@@ -199,6 +211,12 @@ public class TransferenciasController {
 
         contaOrigem.setSaldo(
                 contaOrigem.getSaldo() - valor
+        );
+
+        contaOrigem.registrarTransacao(
+                "TRANSFERENCIA_DEBITO",
+                valor,
+                vetorDebito
         );
 
         registroEventos.registrar(
