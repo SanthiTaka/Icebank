@@ -16,6 +16,8 @@ dependencies:
   hive_flutter: ^1.1.0
   # deteccao de conectividade para sincronizar ao reconectar
   connectivity_plus: ^6.1.0
+  # fonte Plus Jakarta Sans (identidade visual)
+  google_fonts: ^6.2.1
 
 dev_dependencies:
   flutter_test:
