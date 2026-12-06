@@ -867,3 +867,90 @@ O horário de parede de cada container vem do relógio da máquina e só diz qua
 Situação concreta, vista nos testes (cenário 4 da Parte D): o coordenador gravou `2PC_DECISAO_COMMIT` e caiu; os participantes registraram `2PC_BLOQUEADA_AGUARDANDO_COORDENADOR` e depois `2PC_RESOLVIDA_POR_CONSULTA`. Para provar que o participante **não** sabia da decisão quando ficou bloqueado, basta comparar os vetores: o evento de bloqueio da Agência 1 (`[102, 108, 156]`) tem a posição da Agência 2 menor que a da decisão (`[99, 95, 159]`), então a decisão ainda não tinha chegado até ele. Já o `RESOLVIDA_POR_CONSULTA` vem depois de ele receber a resposta do coordenador. Pelo horário, os dois eventos poderiam estar a milissegundos um do outro, em máquinas com relógios diferentes, e não dariam como saber se houve ou não comunicação entre eles.
 
 Outro uso: separar o que é concorrente do que é causal. Duas decisões em agências diferentes com vetores incomparáveis aconteceram sem conhecimento uma da outra. Os testes também mostraram o limite do vetor: quando uma agência reinicia, ele volta a zero (`[0, 0, 1] 2PC_ABORTO_PRESUMIDO`), e a comparação com eventos anteriores dela deixa de fazer sentido (pergunta 17.3).
+
+## 22. Sprint 4 — Parte F: Nuvem local com LocalStack (Seção 10)
+
+Código e infraestrutura:
+
+- `agencia/.../services/EventosNuvem.java`: depois que o coordenador grava a decisão em disco, publica um evento no tópico SNS `iceibank-transacoes` (`txId`, `resultado`, contas, valor, coordenador, `decididaEm`). Só fica ativo quando `SNS_TOPIC_ARN` está definido; usa o AWS SDK v2 com `endpointOverride` para o LocalStack (`AWS_ENDPOINT_URL`), limite de 2 s por chamada e uma thread separada, para que a nuvem nunca atrase nem derrube a transferência. Registra `NUVEM_EVENTO_PUBLICADO` ou `NUVEM_PUBLICACAO_FALHOU`.
+- `serverless/gerar-comprovante/index.mjs` (Node 20, código do roteiro): recebe as mensagens da fila SQS, grava o comprovante em `s3://iceibank-comprovantes/comprovantes/<txId>.json` e na tabela DynamoDB `comprovantes` (com `attribute_not_exists(txId)`), e devolve `batchItemFailures` para as mensagens que falharem.
+- `serverless/consultar-comprovante/handler.py` (Python 3.12, a segunda Lambda): atrás do API Gateway em `GET /comprovantes/{txId}`. Lê o item no DynamoDB e o JSON no S3; responde 404 se o comprovante não existe e 400 sem `txId`.
+- `localstack/init.sh`: cria tópico, fila, inscrição (entrega crua), bucket, tabela, papel IAM, as duas Lambdas, o event source mapping fila → Lambda e a API REST com o estágio `dev`. Pode ser executado de novo sem erro (cada recurso é verificado antes de ser criado).
+- `docker-compose.yml`: serviço `localstack` no perfil `nuvem` (`docker compose --profile nuvem up`). Sem o perfil, as agências sobem como antes e simplesmente não publicam eventos.
+- Fluxo: `Coordenador2PC` → SNS → SQS → Lambda `gerar-comprovante` → S3 + DynamoDB; e cliente → API Gateway → Lambda `consultar-comprovante` → DynamoDB + S3.
+
+Roteiro dos testes: `scripts/sprint4/parte-f.cmd` (tudo, inclusive repetir os cenários 2 e 3 da Parte D com a nuvem ligada) ou `parte-f-sem-falhas.cmd` (só a Parte F).
+
+### Tarefa 1 — LocalStack no ar (`localstack-saude.png`)
+
+`GET /_localstack/health` mostra `sns`, `sqs`, `lambda`, `s3`, `dynamodb`, `apigateway` e `iam` em `running`, e o `docker compose ps` mostra as 3 agências e o `localstack (healthy)`. O `init.sh` termina imprimindo o `API_ID` e a URL da API.
+
+### Tarefa 2 — comprovantes no S3 e no DynamoDB (`comprovante-s3-dynamo.png`)
+
+Duas transferências pela Agência 1: R$ 20 da conta 0 para a 1 (`c6a2cb8c`, COMMIT) e R$ 99.999 (`904f484c`, ABORT por saldo insuficiente). A Agência 2 (coordenadora) registrou `NUVEM_EVENTO_PUBLICADO` para as duas, e cerca de 3 s depois os dois arquivos estavam no bucket e os dois itens na tabela:
+
+```
+2026-12-06 19:44:06   251 904f484c-bfc0-44de-abc3-51302520b088.json
+2026-12-06 19:44:06   245 c6a2cb8c-ae21-4231-99fa-c75a5c256890.json
+{"txId":"c6a2cb8c-...","resultado":"COMMIT","idOrigem":0,"idDestino":1,"valor":20,"coordenador":2,
+ "decididaEm":"2026-12-06T19:44:03.759Z","emitidoEm":"2026-12-06T19:44:06.254Z","mensagem":"Transferencia concluida."}
+```
+
+A transferência abortada também gera comprovante (com `mensagem: "Transferencia nao realizada."`): o cliente tem como provar que o banco recusou, não só que aceitou.
+
+### Tarefa 3 — consulta pela API (`api-comprovante.png`)
+
+`GET http://localhost:4566/restapis/<API_ID>/dev/_user_request_/comprovantes/<txId>` devolveu HTTP 200 com o comprovante de cada uma (COMMIT e ABORT) e HTTP 404 `{"erro": "Comprovante 00000000-nao-existe não encontrado."}` para um id inexistente.
+
+### Tarefa 4 — a nuvem fora do ar (`nuvem-fora-do-ar.png`)
+
+Com `docker compose stop localstack`, uma transferência de R$ 10 (`9cdfc684`) foi concluída normalmente (HTTP 200, COMMIT). Nos logs da Agência 2: `2PC_DECISAO_COMMIT`, `2PC_CONCLUIDA` e só depois `NUVEM_PUBLICACAO_FALHOU {erro=ApiCallTimeoutException}`. Depois de religar o LocalStack, a API respondeu 404 para esse `txId`.
+
+**Por que não há comprovante dessa transferência?** O evento só existe no momento em que o coordenador tenta publicá-lo; se o SNS não responde, a tentativa é registrada no log e descartada. Nada guarda o evento para tentar de novo, e a fila SQS nunca recebeu a mensagem (o SNS estava fora), então a Lambda nunca rodou. A transferência está correta (o 2PC não depende da nuvem), mas o comprovante se perdeu. A solução seria um **outbox** (pergunta 3).
+
+### Regressão — falhas do 2PC com a nuvem ligada (`falha-participante-nuvem.png` e `falha-coordenador-nuvem.png`)
+
+Os cenários 2 e 3 da Parte D, repetidos com o LocalStack ativo, deram o mesmo resultado de antes: ABORT por timeout no cenário 2, ABORT presumido depois do reinício no cenário 3, soma dos saldos 1600 e nenhuma reserva presa. Publicar na nuvem não mudou o protocolo.
+
+### 1. A Lambda `gerar-comprovante` pode receber a mesma mensagem mais de uma vez. Por que isso acontece e como o código lida com isso?
+
+O SQS garante entrega **pelo menos uma vez**, não exatamente uma vez. A mesma mensagem volta à fila se a Lambda falhar ou demorar mais que o visibility timeout, ou se o SQS entregar uma duplicata (raro, mas previsto). Do lado do produtor, uma publicação no SNS que deu timeout mas chegou também pode virar duas mensagens se alguém tentar de novo.
+
+O código é idempotente pelo `txId`, que é a chave natural do comprovante:
+
+- No DynamoDB, o `PutItem` usa `ConditionExpression: attribute_not_exists(txId)`. A segunda gravação falha com `ConditionalCheckFailedException`, que a Lambda trata como "já processado" (sucesso), e não como erro.
+- No S3, a chave é `comprovantes/<txId>.json`. Gravar de novo sobrescreve o mesmo objeto: continua havendo um arquivo só, com os mesmos dados da transferência (só o `emitidoEm` muda; o DynamoDB guarda o da primeira vez). Para ficar idêntico, o `emitidoEm` poderia vir do evento (`decididaEm`) em vez do relógio da Lambda.
+
+Resultado: processar a mesma mensagem duas vezes deixa um comprovante só. É a mesma ideia da chave de participação `txId:tipo` do participante 2PC (pergunta 18.2).
+
+### 2. Para que serve o `batchItemFailures`? O que aconteceria sem ele?
+
+A Lambda recebe as mensagens da fila em lotes (até 10 por padrão). Sem `batchItemFailures`, o resultado é tudo ou nada: se uma mensagem do lote der erro e a função lançar exceção, o SQS devolve **o lote inteiro** à fila, e as mensagens que já tinham sido processadas voltam a ser processadas (é por isso que a idempotência da pergunta 1 é obrigatória). Se a função engolir o erro e retornar sucesso, a mensagem que falhou é apagada e se perde.
+
+Com `batchItemFailures` (e `ReportBatchItemFailures` no event source mapping), a Lambda devolve só os `itemIdentifier` das mensagens que falharam. O SQS apaga as que deram certo e devolve só essas à fila. Depois de algumas tentativas, uma mensagem que sempre falha deveria ir para uma DLQ (dead-letter queue), em vez de voltar para sempre; isso ficaria como melhoria.
+
+### 3. Na tarefa 4, o comprovante se perdeu. Como o padrão outbox resolveria isso?
+
+Hoje a decisão vai para o disco e o evento vai para o SNS em dois passos independentes. Se o segundo falhar, o primeiro não é desfeito, e o evento se perde: é exatamente a escrita dupla que o 2PC evita entre as agências, só que agora entre a agência e a nuvem.
+
+Com **outbox**, o evento é gravado **na mesma escrita atômica da decisão**: no `EstadoDuravel`, a coordenação ganharia um campo como `eventoPublicado: false` (ou uma lista `outbox` no mesmo arquivo), salvo junto com `decisao=COMMIT` pelo mesmo `salvar()` (arquivo temporário + `ATOMIC_MOVE`). Uma tarefa periódica, igual à reentrega do 2PC que já roda a cada 3 s, leria os eventos pendentes, tentaria publicar e só marcaria `eventoPublicado: true` depois de o SNS confirmar. Se a agência cair ou o LocalStack estiver fora, o evento continua no disco e sai quando tudo voltar.
+
+Isso gera entrega pelo menos uma vez (a agência pode cair depois de publicar e antes de marcar), e por isso a Lambda já precisa ser idempotente (pergunta 1). Outbox + consumidor idempotente juntos dão o efeito de "exatamente uma vez".
+
+### 4. Containers (as agências) vs. serverless (as Lambdas): quando usar cada um? Por que o 2PC não poderia ser uma Lambda?
+
+As agências são **processos de longa duração com estado**: guardam o estado do 2PC em disco (volume), mantêm o relógio vetorial em memória, participam da eleição Bully, rodam tarefas periódicas (reentrega a cada 3 s, resolução de dúvidas) e precisam ser endereçáveis por URL fixa para que as outras agências as chamem. Uma Lambda não oferece nada disso: não tem disco persistente (só `/tmp` efêmero), não tem processo vivo entre invocações, não recebe chamadas diretas de outras instâncias e pode ter várias cópias rodando em paralelo. Um coordenador 2PC precisa ser um único processo, com estado durável e capaz de se recuperar (`recuperar()` no `@PostConstruct`), o oposto do modelo serverless.
+
+As Lambdas servem bem para o que está **fora do caminho crítico e não tem estado próprio**: reagir a um evento (gerar o comprovante) ou responder a uma consulta simples. Todo o estado delas fica em serviços gerenciados (S3, DynamoDB), elas escalam sozinhas com a fila, custam zero quando não há tráfego e não precisam de servidor. Em resumo: containers para o núcleo com estado e protocolo; serverless para tarefas curtas, sem estado e orientadas a eventos.
+
+### 5. O que muda entre o LocalStack e a AWS de verdade? Que cuidados o teste local não cobre?
+
+O código é o mesmo; no Java, a única diferença é o `endpointOverride` (que viria vazio na AWS), e as credenciais deixariam de ser `test/test`. O que o emulador não reproduz:
+
+- **IAM de verdade.** No LocalStack o papel da Lambda é aceito sem conferir permissões. Na AWS, seria preciso uma política mínima (`s3:PutObject` só no bucket, `dynamodb:PutItem`/`GetItem` só na tabela, `sqs:ReceiveMessage`/`DeleteMessage` só na fila) e a política de acesso do SNS para a fila.
+- **Rede e latência.** Aqui tudo roda na mesma máquina, em milissegundos. Na AWS, o timeout de 2 s do SDK e a cold start da Lambda (a primeira execução local também demorou) precisariam ser medidos de novo.
+- **Garantias e limites.** Duplicatas do SQS, throttling, cotas de concorrência da Lambda, consistência do DynamoDB e limites do API Gateway quase não aparecem no emulador.
+- **Custo, segurança e operação.** A API pública precisaria de autenticação (hoje qualquer um com o `txId` lê o comprovante), HTTPS, logs no CloudWatch e alarmes, e cada requisição custa dinheiro.
+- **Infraestrutura como código.** O `init.sh` usa a CLI recurso a recurso; na AWS, o certo seria Terraform/CloudFormation/SAM, com o estado da infraestrutura versionado.
+
+O LocalStack é ótimo para desenvolver e testar a integração (formatos de evento, permissões básicas, o fluxo SNS → SQS → Lambda) sem conta nem custo, mas não substitui um teste numa conta real antes de ir para produção.

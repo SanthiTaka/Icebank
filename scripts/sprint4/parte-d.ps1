@@ -1,9 +1,10 @@
 ﻿# Sprint 4 - Parte D: os 5 cenários de falha do 2PC (seção 8 do roteiro).
 # Para cada cenário: anota a soma dos saldos e as reservas, injeta a queda,
 # faz a transferência, espera a recuperação e confere o invariante.
-param([int[]]$Cenarios = @(1, 2, 3, 4, 5))
+param([int[]]$Cenarios = @(1, 2, 3, 4, 5), [string]$Sufixo = '')
 . (Join-Path $PSScriptRoot 'comum.ps1')
-Start-Transcript -Path (Join-Path $PSScriptRoot 'parte-d.log') -Force | Out-Null
+$global:SufixoPrint = $Sufixo
+Start-Transcript -Path (Join-Path $PSScriptRoot "parte-d$Sufixo.log") -Force | Out-Null
 
 $hi = @{ 'x-token-interno' = $Token }
 $script:h = $null

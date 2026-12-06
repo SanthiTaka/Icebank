@@ -59,6 +59,7 @@ function Print($nome) {
     $borda = [Math]::Max(0, -$r.Left)
     $util = New-Object System.Drawing.Rectangle $borda, $borda, ($w - 2 * $borda), ($h - 2 * $borda)
     $final = $bmp.Clone($util, $bmp.PixelFormat)
+    if ($global:SufixoPrint) { $nome = $nome -replace '\.png$', "$($global:SufixoPrint).png" }
     $destino = Join-Path $Raiz "evidencias\sprint4\$nome"
     $final.Save($destino, [System.Drawing.Imaging.ImageFormat]::Png)
     $g.Dispose(); $bmp.Dispose(); $final.Dispose()
