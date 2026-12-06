@@ -242,7 +242,10 @@ function desenharCartao(conta, animar = false) {
       <span class="saldo-agencia">Agência ${agencia}</span>
     </div>
     <div class="saldo-rotulo">Saldo disponível</div>
-    <div class="saldo-valor${animar ? " atualizado" : ""}">${real(conta.saldo)}</div>
+    <div class="saldo-valor${animar ? " atualizado" : ""}">${real(conta.disponivel ?? conta.saldo)}</div>
+    ${conta.reservado > 0
+      ? `<div class="saldo-reserva">${real(conta.reservado)} reservado por uma transferência em andamento (2PC) · saldo total ${real(conta.saldo)}</div>`
+      : ""}
     <div class="saldo-rodape">
       <span>Relógio vetorial da agência</span>
       <span class="vetor">${desenharVetor(conta.vetorAtual, agencia)}</span>

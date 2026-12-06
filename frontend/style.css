@@ -414,6 +414,17 @@ button:disabled {
   line-height: 1.1;
 }
 
+/* Sprint 4: valor preso numa transação 2PC ainda sem decisão */
+.saldo-reserva {
+  margin-top: 8px;
+  display: inline-block;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgb(245 165 36 / 0.18);
+  color: #ffd38a;
+  font-size: 0.8rem;
+}
+
 .saldo-valor.atualizado {
   animation: brilho 900ms ease-out;
 }

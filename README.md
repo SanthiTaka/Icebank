@@ -233,7 +233,7 @@ Icebank/
 | E: observabilidade | `transacoes-js`, `transacoes-js-bloqueio` |
 | F: nuvem local | `localstack-saude`, `comprovante-s3-dynamo`, `api-comprovante`, `nuvem-fora-do-ar`, `falha-participante-nuvem`, `falha-coordenador-nuvem` |
 | Funcionalidade adicional | `saude-up`, `saude-bloqueio`, `saude-nuvem` |
-| Continuidade (JWT, frontend, app) | `continuidade-api`, `continuidade-frontend` |
+| Continuidade (JWT, frontend, app) | `continuidade-api`, `continuidade-frontend`, `frontend-reserva`, `frontend-reserva-resolvida` |
 
 ---
 
