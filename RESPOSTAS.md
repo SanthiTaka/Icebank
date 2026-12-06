@@ -812,3 +812,58 @@ O que faltaria para a nova líder assumir:
 - **Um log de decisões replicado.** O coordenador precisaria gravar a decisão em mais de uma agência antes de entregá-la (por exemplo, na maioria das agências), para que a nova líder pudesse consultá-la. Na prática, isso é um protocolo de consenso (Paxos/Raft) para o log de decisões.
 - **Terminação cooperativa.** Os participantes em dúvida poderiam perguntar uns aos outros: se algum já recebeu a decisão, ou se algum votou NAO (o que garante ABORT), todos podem terminar. Mas se todos votaram SIM e ninguém recebeu a decisão, continuam bloqueados. Esse é exatamente o limite do 2PC.
 - **3PC.** O Three-Phase Commit acrescenta uma fase de "pré-commit" para que um novo coordenador consiga decidir com segurança, sob a hipótese de que não há partição de rede.
+
+---
+
+## 21. Sprint 4 — Parte E: Observabilidade das transações (Seções 9.2 e 9.3)
+
+Código: `agencia/transacoes.js`, que consulta `GET /2pc/transacoes` (rota interna, com o token) das 3 agências. Ele mostra um resumo por agência (quantas coordenações e participações há em cada estado, e o vetor) e detalha as transações mais recentes mais tudo que ainda não terminou. Uso: `node agencia/transacoes.js` (as 3 mais recentes), `node agencia/transacoes.js 5` ou `node agencia/transacoes.js <prefixo do txId>`. O token vem de `TOKEN_INTERNO` ou do `.env`. O script não depende de pacotes (usa o `fetch` do Node 18+); o `agencia/package.json` só marca o arquivo como módulo ES.
+
+Como o Node não está instalado nesta máquina, o `scripts/sprint4/parte-e.cmd` roda o mesmo script com o Node de um container (`docker run node:22-alpine`), ligado à rede do compose. Por isso as URLs aparecem como `http://agencia-0:4000` no print.
+
+### Tarefa 1 — depois de uma transferência bem-sucedida (`transacoes-js.png`)
+
+Transferência de R$ 30 da conta 0 para a conta 1, pedida à Agência 1 (`txId bb617aa2`):
+
+```
+=== Agência 0 ===  [participante] bb617aa2  DEBITO  conta 0 valor 30  estado=COMMITADO  coordenador=2
+=== Agência 1 ===  [participante] bb617aa2  CREDITO conta 1 valor 30  estado=COMMITADO  coordenador=2
+=== Agência 2 ===  [coordenador]  bb617aa2  estado=CONCLUIDA  decisao=COMMIT Ag0:DEBITO=SIM(ok) Ag1:CREDITO=SIM(ok)
+```
+
+- **Quem é o coordenador:** a Agência 2, a líder do Bully, embora o pedido tenha chegado pela Agência 1. Só ela tem a entrada `[coordenador]`; as participações das Agências 0 e 1 guardam `coordenador=2`.
+- **Estados que aparecem:** no coordenador, `CONCLUIDA` com `decisao=COMMIT`, os dois votos SIM e as duas confirmações `(ok)`; nos participantes, `COMMITADO`. O resumo também mostra o histórico dos testes anteriores (por exemplo, `14 ABORTADO, 6 COMMITADO` na Agência 0), porque o estado é durável e nada é apagado.
+
+### Tarefa 2 — durante o bloqueio (`transacoes-js-bloqueio.png`)
+
+Mesmo procedimento do cenário 5 (`FALHA_2PC_2=coordenador-antes-de-decidir` e `docker compose stop agencia-2` logo depois da queda):
+
+```
+=== Agência 0 ===  resumo: participações [14 ABORTADO, 6 COMMITADO, 1 PREPARADO]
+                   [participante] c97df0f6  DEBITO  conta 0 valor 30  estado=PREPARADO  coordenador=2
+=== Agência 1 ===  resumo: participações [5 ABORTADO, 4 COMMITADO, 1 PREPARADO]
+                   [participante] c97df0f6  CREDITO conta 1 valor 30  estado=PREPARADO  coordenador=2
+=== Agência 2 ===  fora do ar
+```
+
+- **Nos participantes:** `PREPARADO`. Os dois votaram SIM (a Agência 0 com o valor reservado) e estão em dúvida, esperando o coordenador 2.
+- **No coordenador:** não dá para ver, porque ele está fora do ar. Pelo disco dele, a transação estava em `PREPARANDO` (caiu antes de gravar a decisão). Quando a Agência 2 voltou, o mesmo script mostrou a coordenação `c97df0f6` em `CONCLUIDA` com `decisao=ABORT` (aborto presumido) e as duas participações em `ABORTADO`. Os votos aparecem como `-`, porque a queda aconteceu antes de o coordenador gravar os votos recebidos.
+
+### 1. O estado das transações só cresce. Num sistema real isso é um problema? Que política de limpeza você proporia?
+
+É um problema. O arquivo de estado é regravado inteiro a cada mudança (`EstadoDuravel.salvar()`), então cada transação antiga deixa todas as gravações mais lentas, e o arquivo cresce sem limite. Depois dos testes, a Agência 0 já tinha 21 participações e a Agência 2, 13 coordenações; num banco de verdade seriam milhões por dia. O `GET /2pc/transacoes` também fica cada vez maior.
+
+Política proposta:
+
+- **Só apagar o que terminou de verdade.** No coordenador, só coordenações `CONCLUIDA`, ou seja, com todos os participantes tendo confirmado a decisão. Uma coordenação `DECIDIDA` nunca pode sair, porque ainda há quem precise receber a decisão. No participante, só participações `COMMITADO` ou `ABORTADO`. Uma participação `PREPARADO` nunca sai.
+- **Esperar um prazo de retenção** (por exemplo, 7 dias depois de concluída) e mover o registro para um arquivo morto (log de auditoria, S3), em vez de simplesmente apagar. Um banco precisa do histórico.
+- **Cuidado com o aborto presumido.** Se o coordenador apagar uma transação que terminou em COMMIT e depois um participante perguntar por ela (`GET /2pc/status/{txId}`), a resposta será "desconhecida → ABORT", o que está **errado**. Por isso, o coordenador só pode esquecer uma transação depois de ter certeza de que nenhum participante vai perguntar de novo: a regra de só apagar `CONCLUIDA` garante isso, porque todos já confirmaram. Com aborto presumido, é seguro esquecer rápido as transações abortadas (perguntar por elas dá ABORT de qualquer jeito); as que terminaram em COMMIT precisam esperar todas as confirmações.
+- **Participante antes do coordenador.** O participante deve apagar a participação só depois de aplicar a decisão e confirmar. Se perder o registro de um `PREPARADO`, esquece uma promessa.
+
+### 2. Em que situação o relógio vetorial ajuda a entender uma falha do 2PC que o horário de parede não ajudaria?
+
+O horário de parede de cada container vem do relógio da máquina e só diz quando cada agência escreveu a linha, não **o que cada uma já sabia** nesse momento. Os relógios podem estar dessincronizados, e as mensagens se cruzam. O vetor mostra a causalidade.
+
+Situação concreta, vista nos testes (cenário 4 da Parte D): o coordenador gravou `2PC_DECISAO_COMMIT` e caiu; os participantes registraram `2PC_BLOQUEADA_AGUARDANDO_COORDENADOR` e depois `2PC_RESOLVIDA_POR_CONSULTA`. Para provar que o participante **não** sabia da decisão quando ficou bloqueado, basta comparar os vetores: o evento de bloqueio da Agência 1 (`[102, 108, 156]`) tem a posição da Agência 2 menor que a da decisão (`[99, 95, 159]`), então a decisão ainda não tinha chegado até ele. Já o `RESOLVIDA_POR_CONSULTA` vem depois de ele receber a resposta do coordenador. Pelo horário, os dois eventos poderiam estar a milissegundos um do outro, em máquinas com relógios diferentes, e não dariam como saber se houve ou não comunicação entre eles.
+
+Outro uso: separar o que é concorrente do que é causal. Duas decisões em agências diferentes com vetores incomparáveis aconteceram sem conhecimento uma da outra. Os testes também mostraram o limite do vetor: quando uma agência reinicia, ele volta a zero (`[0, 0, 1] 2PC_ABORTO_PRESUMIDO`), e a comparação com eventos anteriores dela deixa de fazer sentido (pergunta 17.3).

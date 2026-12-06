@@ -1,0 +1,6 @@
+{
+  "name": "iceibank-ferramentas",
+  "private": true,
+  "description": "Ferramentas de linha de comando do ICEIBank (Sprint 4: transacoes.js). As agências são Java/Spring; este arquivo só marca os scripts .js como módulos ES.",
+  "type": "module"
+}
