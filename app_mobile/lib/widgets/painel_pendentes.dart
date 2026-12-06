@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../config.dart';
 import '../models/operacao_pendente.dart';
 import '../services/banco_repositorio.dart';
+import '../tema.dart';
 
 /// Fila de operações feitas offline. Cada item mostra o status:
 /// - PENDENTE: esperando conexão (sincroniza sozinho ao reconectar)
@@ -23,7 +24,7 @@ class PainelPendentes extends StatelessWidget {
 
         return Card(
           child: Padding(
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -32,7 +33,10 @@ class PainelPendentes extends StatelessWidget {
                     Expanded(
                       child: Text(
                         'Operações pendentes (${pendentes.length})',
-                        style: Theme.of(context).textTheme.titleMedium,
+                        style: Theme.of(context)
+                            .textTheme
+                            .titleMedium
+                            ?.copyWith(fontWeight: FontWeight.w800),
                       ),
                     ),
                     if (banco.sincronizando)
@@ -50,7 +54,7 @@ class PainelPendentes extends StatelessWidget {
                   ],
                 ),
                 if (pendentes.isEmpty)
-                  const Text('Nenhuma operação aguardando sincronização.'),
+                  const Text('Tudo sincronizado. Operações feitas sem conexão aparecem aqui.'),
                 for (final op in pendentes) _ItemPendente(op: op, banco: banco),
               ],
             ),
@@ -69,22 +73,20 @@ class _ItemPendente extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final cores = Theme.of(context).colorScheme;
-
     final (String rotulo, Color cor, IconData icone) = switch (op.status) {
       StatusPendente.pendente => (
-          'PENDENTE',
-          Colors.orange.shade100,
+          'Pendente',
+          Cores.pendente.withValues(alpha: 0.14),
           Icons.schedule,
         ),
       StatusPendente.conflito => (
-          'CONFLITO (409)',
-          cores.errorContainer,
+          'Conflito (409)',
+          Cores.erro.withValues(alpha: 0.10),
           Icons.warning_amber,
         ),
       StatusPendente.falhou => (
-          'RECUSADA',
-          Colors.grey.shade300,
+          'Recusada',
+          Cores.neve,
           Icons.block,
         ),
     };
@@ -96,7 +98,7 @@ class _ItemPendente extends StatelessWidget {
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         color: cor,
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(16),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,

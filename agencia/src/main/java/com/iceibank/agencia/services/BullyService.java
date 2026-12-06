@@ -1,10 +1,6 @@
 package com.iceibank.agencia.services;
 
 import java.io.IOException;
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayDeque;
@@ -25,7 +21,6 @@ import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.iceibank.agencia.config.AgenciaConfig;
 import com.iceibank.agencia.config.AgenciaConfig.Agencia;
 import com.iceibank.agencia.model.BullyMensagem;
@@ -53,8 +48,7 @@ public class BullyService {
     private final long intervaloHeartbeatMs;
     private final RelogioVetorial relogio;
     private final RegistroEventos registro;
-    private final ObjectMapper objectMapper;
-    private final HttpClient httpClient;
+    private final ClienteInterno clienteInterno;
 
     /*
      * Threads para rodar eleições fora da thread HTTP: assim /bully/eleicao
@@ -93,7 +87,7 @@ public class BullyService {
             @Value("${server.port:4093}") int porta,
             RelogioVetorial relogio,
             RegistroEventos registro,
-            ObjectMapper objectMapper,
+            ClienteInterno clienteInterno,
             @Value("${bully.timeout-ms:1000}") int timeoutMs,
             @Value("${bully.heartbeat-ms:3000}") long intervaloHeartbeatMs
     ) {
@@ -102,11 +96,8 @@ public class BullyService {
         this.intervaloHeartbeatMs = intervaloHeartbeatMs;
         this.relogio = relogio;
         this.registro = registro;
-        this.objectMapper = objectMapper;
-        this.httpClient = HttpClient.newBuilder()
-                .version(HttpClient.Version.HTTP_1_1)
-                .connectTimeout(Duration.ofMillis(timeoutMs))
-                .build();
+        // Sprint 4: as mensagens do Bully passam a levar o token interno
+        this.clienteInterno = clienteInterno;
     }
 
     // =====================================================
@@ -417,41 +408,27 @@ public class BullyService {
     private void enviarPost(String url, BullyMensagem mensagem)
             throws IOException, InterruptedException {
 
-        String json = objectMapper.writeValueAsString(mensagem);
-
-        HttpRequest requisicao = HttpRequest.newBuilder()
-                .uri(URI.create(url))
-                .timeout(Duration.ofMillis(timeoutMs))
-                .header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(json))
-                .build();
-
-        HttpResponse<String> resposta = httpClient.send(
-                requisicao,
-                HttpResponse.BodyHandlers.ofString()
+        ClienteInterno.Resposta resposta = clienteInterno.post(
+                url,
+                mensagem,
+                Duration.ofMillis(timeoutMs)
         );
 
-        if (resposta.statusCode() < 200 || resposta.statusCode() >= 300) {
-            throw new IOException("Resposta HTTP " + resposta.statusCode());
+        if (!resposta.sucesso()) {
+            throw new IOException("Resposta HTTP " + resposta.status());
         }
     }
 
     private void enviarGet(String url)
             throws IOException, InterruptedException {
 
-        HttpRequest requisicao = HttpRequest.newBuilder()
-                .uri(URI.create(url))
-                .timeout(Duration.ofMillis(timeoutMs))
-                .GET()
-                .build();
-
-        HttpResponse<String> resposta = httpClient.send(
-                requisicao,
-                HttpResponse.BodyHandlers.ofString()
+        ClienteInterno.Resposta resposta = clienteInterno.get(
+                url,
+                Duration.ofMillis(timeoutMs)
         );
 
-        if (resposta.statusCode() < 200 || resposta.statusCode() >= 300) {
-            throw new IOException("Resposta HTTP " + resposta.statusCode());
+        if (!resposta.sucesso()) {
+            throw new IOException("Resposta HTTP " + resposta.status());
         }
     }
 

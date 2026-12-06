@@ -8,6 +8,14 @@ const logoutButton = document.getElementById("logout-button");
 const agenciaSelect = document.getElementById("agencia");
 
 const TOKEN_KEY = "iceibank_token";
+const PORTAS = [4093, 4094, 4095];
+
+// conta mostrada no cartão de saldo (para atualizar depois das operações)
+let contaAberta = null;
+
+// =====================================================
+// Utilidades
+// =====================================================
 
 function obterToken() {
   return localStorage.getItem(TOKEN_KEY);
@@ -20,16 +28,50 @@ function obterUrlBase() {
 function mostrarBanco() {
   loginSection.hidden = true;
   bankSection.hidden = false;
+  iniciarMonitorLideranca();
 }
 
 function mostrarLogin() {
   loginSection.hidden = false;
   bankSection.hidden = true;
+  pararMonitorLideranca();
 }
 
-function mostrarMensagem(elemento, mensagem, sucesso = false) {
+/** Mensagem de retorno: tipo "ok", "falha" ou "info". */
+function mostrarMensagem(elemento, mensagem, sucesso = false, tipo = null) {
+  elemento.className = `retorno ${tipo || (sucesso ? "ok" : "falha")}`;
   elemento.textContent = mensagem;
-  elemento.style.color = sucesso ? "green" : "red";
+}
+
+function escaparHtml(texto) {
+  return String(texto ?? "").replace(
+    /[&<>"']/g,
+    (c) =>
+      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c],
+  );
+}
+
+const formatoReal = new Intl.NumberFormat("pt-BR", {
+  style: "currency",
+  currency: "BRL",
+});
+
+function real(valor) {
+  return formatoReal.format(Number(valor));
+}
+
+function horaCurta(data) {
+  return new Date(data).toLocaleTimeString("pt-BR");
+}
+
+/** Desabilita o botão enquanto a requisição está em andamento. */
+async function comBotao(botao, acao) {
+  botao.disabled = true;
+  try {
+    await acao();
+  } finally {
+    botao.disabled = false;
+  }
 }
 
 async function fazerRequisicao(url, opcoes = {}) {
@@ -47,10 +89,14 @@ async function fazerRequisicao(url, opcoes = {}) {
     headers["Content-Type"] = "application/json";
   }
 
-  const resposta = await fetch(url, {
-    ...opcoes,
-    headers,
-  });
+  let resposta;
+  try {
+    resposta = await fetch(url, { ...opcoes, headers });
+  } catch {
+    throw new Error(
+      `A agência da porta ${new URL(url).port} não respondeu. Ela está rodando?`,
+    );
+  }
 
   let dados = null;
 
@@ -84,274 +130,326 @@ async function fazerRequisicao(url, opcoes = {}) {
   return dados;
 }
 
+// =====================================================
+// Login / logout
+// =====================================================
+
 loginForm.addEventListener("submit", async (event) => {
   event.preventDefault();
 
   const usuario = document.getElementById("usuario").value;
   const senha = document.getElementById("senha").value;
+  const botao = loginForm.querySelector("button[type=submit]");
 
-  try {
-    const resposta = await fetch(`${obterUrlBase()}/auth/login`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        usuario: usuario,
-        senha: senha,
-      }),
-    });
-
-    let dados = null;
-
+  await comBotao(botao, async () => {
     try {
-      dados = await resposta.json();
-    } catch {
-      dados = null;
-    }
+      const resposta = await fetch(`${obterUrlBase()}/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ usuario: usuario, senha: senha }),
+      });
 
-    if (!resposta.ok) {
+      let dados = null;
+      try {
+        dados = await resposta.json();
+      } catch {
+        dados = null;
+      }
+
+      if (!resposta.ok) {
+        mostrarMensagem(
+          loginMensagem,
+          dados?.erro || "Usuário ou senha inválidos.",
+        );
+        return;
+      }
+
+      localStorage.setItem(TOKEN_KEY, dados.token);
+      loginMensagem.textContent = "";
+      loginMensagem.className = "retorno";
+      mostrarBanco();
+    } catch (erro) {
       mostrarMensagem(
         loginMensagem,
-        dados?.erro || "Usuário ou senha inválidos.",
+        "Não foi possível conectar à agência. Verifique se as agências estão rodando.",
       );
-
-      return;
+      console.error(erro);
     }
-
-    localStorage.setItem(TOKEN_KEY, dados.token);
-
-    mostrarMensagem(loginMensagem, "Login realizado com sucesso.", true);
-
-    mostrarBanco();
-  } catch (erro) {
-    mostrarMensagem(loginMensagem, "Não foi possível conectar à agência.");
-
-    console.error(erro);
-  }
+  });
 });
 
 logoutButton.addEventListener("click", () => {
   localStorage.removeItem(TOKEN_KEY);
   mostrarLogin();
   loginMensagem.textContent = "";
+  loginMensagem.className = "retorno";
 });
 
-const consultaButton = document.getElementById("consulta-button");
+// =====================================================
+// Abas de operação
+// =====================================================
+
+const abas = document.querySelectorAll(".aba");
+const paineis = document.querySelectorAll("[data-painel]");
+
+abas.forEach((aba) => {
+  aba.addEventListener("click", () => {
+    abas.forEach((a) => {
+      const ativa = a === aba;
+      a.classList.toggle("ativa", ativa);
+      a.setAttribute("aria-selected", String(ativa));
+    });
+    paineis.forEach((p) => {
+      p.hidden = p.dataset.painel !== aba.dataset.aba;
+    });
+  });
+});
+
+/** Pré-preenche os campos de conta com a conta aberta no cartão. */
+function preencherContaNosFormularios(id) {
+  for (const campo of ["deposito-id", "saque-id", "transferencia-origem", "extrato-id"]) {
+    const input = document.getElementById(campo);
+    if (!input.value) input.value = id;
+  }
+}
+
+// =====================================================
+// Cartão de saldo
+// =====================================================
 
 const contaResultado = document.getElementById("conta-resultado");
+const facetasCartao = contaResultado.querySelector(".facetas").outerHTML;
 
-consultaButton.addEventListener("click", async () => {
-  const id = document.getElementById("consulta-id").value;
+function desenharVetor(vetor, destaque) {
+  if (!Array.isArray(vetor)) return "";
+  return vetor
+    .map(
+      (v, i) =>
+        `<span class="cubo${i === destaque ? " destaque" : ""}" title="Agência ${i}">${v}</span>`,
+    )
+    .join("");
+}
+
+function desenharCartao(conta, animar = false) {
+  const agencia = conta.agencia ?? conta.id % 3;
+  contaResultado.innerHTML = `
+    ${facetasCartao}
+    <div class="saldo-cabecalho">
+      <div>
+        <div class="saldo-titular">${escaparHtml(conta.titular)}</div>
+        <div class="saldo-conta">Conta ${conta.id}</div>
+      </div>
+      <span class="saldo-agencia">Agência ${agencia}</span>
+    </div>
+    <div class="saldo-rotulo">Saldo disponível</div>
+    <div class="saldo-valor${animar ? " atualizado" : ""}">${real(conta.saldo)}</div>
+    <div class="saldo-rodape">
+      <span>Relógio vetorial da agência</span>
+      <span class="vetor">${desenharVetor(conta.vetorAtual, agencia)}</span>
+    </div>
+  `;
+}
+
+async function abrirConta(id, animar = false) {
+  const conta = await fazerRequisicao(`${obterUrlBase()}/contas/${id}`, {
+    method: "GET",
+  });
+  const mudou = animar || (contaAberta?.id === conta.id && contaAberta.saldo !== conta.saldo);
+  contaAberta = conta;
+  desenharCartao(conta, mudou);
+  preencherContaNosFormularios(conta.id);
+  return conta;
+}
+
+/** Depois de uma operação, atualiza o cartão se a conta afetada está aberta. */
+async function atualizarCartaoSe(...ids) {
+  if (!contaAberta) return;
+  if (!ids.map(Number).includes(Number(contaAberta.id))) return;
+  try {
+    await abrirConta(contaAberta.id, true);
+  } catch {
+    // a conta pode estar em outra agência; o cartão continua como estava
+  }
+}
+
+const consultaButton = document.getElementById("consulta-button");
+const consultaId = document.getElementById("consulta-id");
+
+async function consultar() {
+  const id = consultaId.value;
 
   if (!id) {
-    mostrarMensagem(contaResultado, "Informe o ID da conta.");
-
+    consultaId.focus();
     return;
   }
 
-  try {
-    const conta = await fazerRequisicao(`${obterUrlBase()}/contas/${id}`, {
-      method: "GET",
-    });
+  await comBotao(consultaButton, async () => {
+    try {
+      await abrirConta(id, true);
+    } catch (erro) {
+      contaAberta = null;
+      contaResultado.innerHTML = `
+        ${facetasCartao}
+        <div class="saldo-vazio">
+          <strong>Não foi possível abrir a conta ${escaparHtml(id)}</strong>
+          <span>${escaparHtml(erro.message)}</span>
+        </div>
+      `;
+    }
+  });
+}
 
-    contaResultado.innerHTML = `
-            <strong>Conta encontrada</strong><br>
-            ID: ${conta.id}<br>
-            Titular: ${conta.titular}<br>
-            Saldo: R$ ${Number(conta.saldo).toFixed(2)}
-        `;
-
-    contaResultado.style.color = "green";
-  } catch (erro) {
-    mostrarMensagem(contaResultado, erro.message);
-  }
+consultaButton.addEventListener("click", consultar);
+consultaId.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") consultar();
 });
+
+// =====================================================
+// Depósito
+// =====================================================
 
 const depositoButton = document.getElementById("deposito-button");
 const depositoResultado = document.getElementById("deposito-resultado");
 
-depositoButton.addEventListener("click", async (event) => {
-  event.preventDefault();
-  event.stopImmediatePropagation();
-
+depositoButton.addEventListener("click", async () => {
   const id = document.getElementById("deposito-id").value;
   const valor = Number(document.getElementById("deposito-valor").value);
 
-  depositoResultado.textContent = "";
-
   if (!id) {
-    depositoResultado.textContent = "Informe o ID da conta.";
-    depositoResultado.style.color = "red";
+    mostrarMensagem(depositoResultado, "Informe o número da conta.");
     return;
   }
 
   if (!valor || valor <= 0) {
-    depositoResultado.textContent = "Informe um valor de depósito válido.";
-    depositoResultado.style.color = "red";
+    mostrarMensagem(depositoResultado, "Informe um valor de depósito maior que zero.");
     return;
   }
 
-  depositoResultado.textContent = "Processando...";
-  depositoResultado.style.color = "black";
+  mostrarMensagem(depositoResultado, "Processando...", false, "info");
 
-  try {
-    const conta = await fazerRequisicao(
-      `${obterUrlBase()}/contas/${id}/deposito`,
-      {
-        method: "POST",
-        body: JSON.stringify({
-          valor: valor,
-        }),
-      },
-    );
+  await comBotao(depositoButton, async () => {
+    try {
+      const conta = await fazerRequisicao(
+        `${obterUrlBase()}/contas/${id}/deposito`,
+        { method: "POST", body: JSON.stringify({ valor: valor }) },
+      );
 
-    console.log("RESPOSTA DO DEPÓSITO:", conta);
-
-    depositoResultado.textContent =
-      `Depósito realizado com sucesso! ` +
-      `Conta: ${conta.id} | ` +
-      `Novo saldo: R$ ${Number(conta.saldo).toFixed(2)}`;
-
-    depositoResultado.style.color = "green";
-  } catch (erro) {
-    console.error("ERRO NO DEPÓSITO:", erro);
-
-    depositoResultado.textContent = erro.message;
-
-    depositoResultado.style.color = "red";
-  }
+      mostrarMensagem(
+        depositoResultado,
+        `Depósito de ${real(valor)} feito na conta ${conta.id}. Novo saldo: ${real(conta.saldo)}.`,
+        true,
+      );
+      document.getElementById("deposito-valor").value = "";
+      await atualizarCartaoSe(conta.id);
+    } catch (erro) {
+      mostrarMensagem(depositoResultado, erro.message);
+    }
+  });
 });
 
-const saqueButton = document.getElementById("saque-button");
+// =====================================================
+// Saque
+// =====================================================
 
+const saqueButton = document.getElementById("saque-button");
 const saqueResultado = document.getElementById("saque-resultado");
 
 saqueButton.addEventListener("click", async () => {
   const id = document.getElementById("saque-id").value;
-
   const valor = Number(document.getElementById("saque-valor").value);
 
   if (!id) {
-    mostrarMensagem(saqueResultado, "Informe o ID da conta.");
-
+    mostrarMensagem(saqueResultado, "Informe o número da conta.");
     return;
   }
 
   if (!valor || valor <= 0) {
-    mostrarMensagem(saqueResultado, "Informe um valor de saque válido.");
-
+    mostrarMensagem(saqueResultado, "Informe um valor de saque maior que zero.");
     return;
   }
 
-  try {
-    const conta = await fazerRequisicao(
-      `${obterUrlBase()}/contas/${id}/saque`,
-      {
-        method: "POST",
-        body: JSON.stringify({
-          valor: valor,
-        }),
-      },
-    );
+  await comBotao(saqueButton, async () => {
+    try {
+      const conta = await fazerRequisicao(
+        `${obterUrlBase()}/contas/${id}/saque`,
+        { method: "POST", body: JSON.stringify({ valor: valor }) },
+      );
 
-    saqueResultado.innerHTML = `
-            <strong>Saque realizado com sucesso!</strong><br>
-            Conta: ${conta.id}<br>
-            Novo saldo: R$ ${Number(conta.saldo).toFixed(2)}
-        `;
-
-    saqueResultado.style.color = "green";
-
-    document.getElementById("saque-id").value = "";
-    document.getElementById("saque-valor").value = "";
-  } catch (erro) {
-    if (erro.message.includes("Código HTTP: 400")) {
-      mostrarMensagem(saqueResultado, "Saldo insuficiente ou valor inválido.");
-    } else {
-      mostrarMensagem(saqueResultado, erro.message);
+      mostrarMensagem(
+        saqueResultado,
+        `Saque de ${real(valor)} feito na conta ${conta.id}. Novo saldo: ${real(conta.saldo)}.`,
+        true,
+      );
+      document.getElementById("saque-valor").value = "";
+      await atualizarCartaoSe(conta.id);
+    } catch (erro) {
+      if (erro.message.includes("Código HTTP: 400")) {
+        mostrarMensagem(saqueResultado, "Saldo insuficiente ou valor inválido.");
+      } else {
+        mostrarMensagem(saqueResultado, erro.message);
+      }
     }
-  }
+  });
 });
 
-const transferenciaButton = document.getElementById("transferencia-button");
+// =====================================================
+// Transferência
+// =====================================================
 
-const transferenciaResultado = document.getElementById(
-  "transferencia-resultado",
-);
+const transferenciaButton = document.getElementById("transferencia-button");
+const transferenciaResultado = document.getElementById("transferencia-resultado");
 
 transferenciaButton.addEventListener("click", async () => {
-  const idOrigem = Number(
-    document.getElementById("transferencia-origem").value,
-  );
-
-  const idDestino = Number(
-    document.getElementById("transferencia-destino").value,
-  );
-
+  const origemTexto = document.getElementById("transferencia-origem").value;
+  const destinoTexto = document.getElementById("transferencia-destino").value;
+  const idOrigem = Number(origemTexto);
+  const idDestino = Number(destinoTexto);
   const valor = Number(document.getElementById("transferencia-valor").value);
 
-  if (Number.isNaN(idOrigem) || Number.isNaN(idDestino)) {
-    mostrarMensagem(
-      transferenciaResultado,
-      "Informe as contas de origem e destino.",
-    );
-
+  if (!origemTexto || !destinoTexto) {
+    mostrarMensagem(transferenciaResultado, "Informe as contas de origem e destino.");
     return;
   }
 
   if (idOrigem === idDestino) {
     mostrarMensagem(
       transferenciaResultado,
-      "A conta de origem e destino devem ser diferentes.",
+      "A conta de origem e a de destino precisam ser diferentes.",
     );
-
     return;
   }
 
   if (!valor || valor <= 0) {
-    mostrarMensagem(
-      transferenciaResultado,
-      "Informe um valor de transferência válido.",
-    );
-
+    mostrarMensagem(transferenciaResultado, "Informe um valor de transferência maior que zero.");
     return;
   }
 
-  try {
-    const resultado = await fazerRequisicao(
-      `${obterUrlBase()}/transferencias`,
-      {
+  await comBotao(transferenciaButton, async () => {
+    try {
+      const resultado = await fazerRequisicao(`${obterUrlBase()}/transferencias`, {
         method: "POST",
-        body: JSON.stringify({
-          idOrigem: idOrigem,
-          idDestino: idDestino,
-          valor: valor,
-        }),
-      },
-    );
+        body: JSON.stringify({ idOrigem: idOrigem, idDestino: idDestino, valor: valor }),
+      });
 
-    transferenciaResultado.innerHTML = `
-            <strong>${resultado.mensagem}</strong><br>
-            Origem: ${idOrigem}<br>
-            Destino: ${idDestino}<br>
-            Valor: R$ ${valor.toFixed(2)}
-        `;
+      const remota = idOrigem % 3 !== idDestino % 3;
+      mostrarMensagem(
+        transferenciaResultado,
+        `${resultado.mensagem} ${real(valor)} da conta ${idOrigem} para a ${idDestino}` +
+          (remota ? ` (Agência ${idOrigem % 3} para Agência ${idDestino % 3}, via RabbitMQ).` : "."),
+        true,
+      );
 
-    transferenciaResultado.style.color = "green";
-
-    document.getElementById("transferencia-origem").value = "";
-
-    document.getElementById("transferencia-destino").value = "";
-
-    document.getElementById("transferencia-valor").value = "";
-  } catch (erro) {
-    mostrarMensagem(transferenciaResultado, erro.message);
-  }
+      document.getElementById("transferencia-destino").value = "";
+      document.getElementById("transferencia-valor").value = "";
+      await atualizarCartaoSe(idOrigem, idDestino);
+    } catch (erro) {
+      mostrarMensagem(transferenciaResultado, erro.message);
+    }
+  });
 });
 
 // =====================================================
-// CRIAR CONTA (restaurado do Sprint 1)
+// Criar conta
 // =====================================================
 
 const criarContaButton = document.getElementById("criar-conta-button");
@@ -371,93 +469,194 @@ criarContaButton.addEventListener("click", async () => {
     return;
   }
 
-  try {
-    const conta = await fazerRequisicao(`${obterUrlBase()}/contas`, {
-      method: "POST",
-      body: JSON.stringify({ titular: titular, saldo: saldo }),
-    });
+  await comBotao(criarContaButton, async () => {
+    try {
+      const conta = await fazerRequisicao(`${obterUrlBase()}/contas`, {
+        method: "POST",
+        body: JSON.stringify({ titular: titular, saldo: saldo }),
+      });
 
-    criarContaResultado.innerHTML = `
-      <strong>Conta criada com sucesso!</strong><br>
-      ID: ${conta.id}<br>
-      Titular: ${conta.titular}<br>
-      Saldo inicial: R$ ${Number(conta.saldo).toFixed(2)}
-    `;
-    criarContaResultado.style.color = "green";
-    document.getElementById("criar-titular").value = "";
-    document.getElementById("criar-saldo").value = "";
-  } catch (erro) {
-    mostrarMensagem(criarContaResultado, erro.message);
-  }
+      mostrarMensagem(
+        criarContaResultado,
+        `Conta ${conta.id} criada para ${conta.titular} com ${real(conta.saldo)}.`,
+        true,
+      );
+      document.getElementById("criar-titular").value = "";
+      document.getElementById("criar-saldo").value = "";
+
+      consultaId.value = conta.id;
+      contaAberta = conta;
+      desenharCartao(conta, true);
+      preencherContaNosFormularios(conta.id);
+    } catch (erro) {
+      mostrarMensagem(criarContaResultado, erro.message);
+    }
+  });
 });
 
 // =====================================================
-// EXTRATO (funcionalidade adicional do Sprint 1,
-// agora com o carimbo do relógio vetorial)
+// Extrato (funcionalidade adicional do Sprint 1,
+// com o carimbo do relógio vetorial)
 // =====================================================
 
 const extratoButton = document.getElementById("extrato-button");
 const extratoResultado = document.getElementById("extrato-resultado");
 
+const NOMES_TIPO = {
+  CRIAR_CONTA: "Abertura da conta",
+  DEPOSITO: "Depósito",
+  DEPOSITO_OFFLINE: "Depósito sincronizado",
+  SAQUE: "Saque",
+  SAQUE_OFFLINE: "Saque sincronizado",
+  TRANSFERENCIA_DEBITO: "Transferência enviada",
+  TRANSFERENCIA_CREDITO: "Transferência recebida",
+  TRANSFERENCIA_CREDITO_REMOTO: "Transferência recebida de outra agência",
+};
+
+const TIPOS_SAIDA = ["SAQUE", "SAQUE_OFFLINE", "TRANSFERENCIA_DEBITO"];
+
 extratoButton.addEventListener("click", async () => {
   const id = document.getElementById("extrato-id").value;
 
   if (!id) {
-    mostrarMensagem(extratoResultado, "Informe o ID da conta.");
+    extratoResultado.innerHTML = `<p class="retorno falha">Informe o número da conta.</p>`;
     return;
   }
 
-  try {
-    const dados = await fazerRequisicao(
-      `${obterUrlBase()}/contas/${id}/extrato`,
-      { method: "GET" },
-    );
+  await comBotao(extratoButton, async () => {
+    try {
+      const dados = await fazerRequisicao(`${obterUrlBase()}/contas/${id}/extrato`, {
+        method: "GET",
+      });
 
-    const celula = 'style="padding: 4px; border: 1px solid #ccc;"';
+      const transacoes = [...(dados.transacoes || [])].reverse();
 
-    let html = `
-      <strong>Extrato da Conta ${dados.idConta} (${dados.titular})</strong><br>
-      Saldo atual: R$ ${Number(dados.saldoAtual).toFixed(2)} |
-      Vetor atual da agência: ${JSON.stringify(dados.vetorAtual)}<br>
-      <table style="width: 100%; border-collapse: collapse; margin-top: 8px;">
-        <thead>
-          <tr style="background-color: #f0f0f0; text-align: left;">
-            <th ${celula}>Vetor</th>
-            <th ${celula}>Tipo</th>
-            <th ${celula}>Valor</th>
-            <th ${celula}>Saldo após</th>
-            <th ${celula}>Data/Hora</th>
-          </tr>
-        </thead>
-        <tbody>
-    `;
+      const itens = transacoes
+        .map((t) => {
+          const saida = TIPOS_SAIDA.includes(t.tipo);
+          return `
+            <li class="lancamento">
+              <span class="lancamento-tipo">${escaparHtml(NOMES_TIPO[t.tipo] || t.tipo)}</span>
+              <span class="lancamento-valor${saida ? "" : " credito"}">${saida ? "−" : "+"}${real(t.valor)}</span>
+              <span class="lancamento-meta">${horaCurta(t.dataHora)}, vetor ${escaparHtml(JSON.stringify(t.timestampVetorial))}</span>
+              <span class="lancamento-meta">saldo ${real(t.saldoApos)}</span>
+            </li>`;
+        })
+        .join("");
 
-    if (dados.transacoes && dados.transacoes.length > 0) {
-      for (const t of dados.transacoes) {
-        html += `
-          <tr>
-            <td ${celula}>${JSON.stringify(t.timestampVetorial)}</td>
-            <td ${celula}>${t.tipo}</td>
-            <td ${celula}>R$ ${Number(t.valor).toFixed(2)}</td>
-            <td ${celula}>R$ ${Number(t.saldoApos).toFixed(2)}</td>
-            <td ${celula}>${new Date(t.dataHora).toLocaleTimeString()}</td>
-          </tr>
-        `;
-      }
-    } else {
-      html += `<tr><td colspan="5" ${celula}>Nenhuma transação registrada.</td></tr>`;
+      extratoResultado.innerHTML = `
+        <div class="extrato-resumo">
+          <strong>Conta ${dados.idConta}, ${escaparHtml(dados.titular)}</strong>
+          <span>Saldo ${real(dados.saldoAtual)}, vetor atual ${escaparHtml(JSON.stringify(dados.vetorAtual))}</span>
+        </div>
+        ${
+          itens
+            ? `<ul class="lancamentos">${itens}</ul>`
+            : `<p class="dica">Nenhuma transação registrada.</p>`
+        }
+      `;
+    } catch (erro) {
+      extratoResultado.innerHTML = `<p class="retorno falha">${escaparHtml(erro.message)}</p>`;
     }
-
-    html += `</tbody></table>`;
-    extratoResultado.innerHTML = html;
-    extratoResultado.style.color = "black";
-  } catch (erro) {
-    mostrarMensagem(extratoResultado, erro.message);
-  }
+  });
 });
+
+// =====================================================
+// Liderança (Sprint 3): consulta /bully/status das 3 agências
+// =====================================================
+
+const clusterEl = document.getElementById("cluster");
+const liderTitulo = document.getElementById("lider-titulo");
+const liderAtivas = document.getElementById("lider-ativas");
+const liderAtualizado = document.getElementById("lider-atualizado");
+const historicoResumo = document.getElementById("historico-resumo");
+const historicoLista = document.getElementById("historico-lista");
+
+let monitorLideranca = null;
+
+async function lerStatus(porta) {
+  const controle = new AbortController();
+  const limite = setTimeout(() => controle.abort(), 2000);
+  try {
+    const resposta = await fetch(`http://localhost:${porta}/bully/status`, {
+      signal: controle.signal,
+    });
+    if (!resposta.ok) return null;
+    return await resposta.json();
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(limite);
+  }
+}
+
+async function atualizarLideranca() {
+  const status = await Promise.all(PORTAS.map(lerStatus));
+  const ativas = status.filter(Boolean);
+
+  // líder: a que a maioria das agências no ar informa
+  const votos = {};
+  for (const s of ativas) {
+    if (s.liderAtual !== null && s.liderAtual !== undefined) {
+      votos[s.liderAtual] = (votos[s.liderAtual] || 0) + 1;
+    }
+  }
+  const lider = Object.keys(votos).sort((a, b) => votos[b] - votos[a])[0];
+  const emEleicao = ativas.some((s) => s.eleicaoEmAndamento);
+
+  if (ativas.length === 0) {
+    liderTitulo.textContent = "Nenhuma agência respondeu";
+  } else if (lider === undefined || emEleicao) {
+    liderTitulo.textContent = "Eleição em andamento";
+  } else {
+    liderTitulo.textContent = `Líder: Agência ${lider}`;
+  }
+  liderAtivas.textContent = `${ativas.length}/3 no ar`;
+  liderAtualizado.textContent = `Atualizado às ${horaCurta(Date.now())}, nova consulta a cada 3 s.`;
+
+  clusterEl.innerHTML = status
+    .map((s, i) => {
+      if (!s) {
+        return `<div class="no fora"><div class="no-circulo">${i}</div><strong>Agência ${i}</strong><span>fora do ar</span></div>`;
+      }
+      const ehLider = String(i) === lider;
+      const visao = ehLider
+        ? "líder"
+        : s.liderAtual === null || s.liderAtual === undefined
+          ? "sem líder"
+          : `vê líder: ${s.liderAtual}`;
+      return `<div class="no${ehLider ? " lider" : ""}"><div class="no-circulo">${i}</div><strong>Agência ${i}</strong><span>${visao}</span></div>`;
+    })
+    .join("");
+
+  // histórico da agência que está atendendo (ou da primeira no ar)
+  const indiceEntrada = PORTAS.indexOf(Number(agenciaSelect.value));
+  const fonte = status[indiceEntrada] ? indiceEntrada : status.findIndex(Boolean);
+  const historico = fonte >= 0 ? status[fonte].historicoLideres || [] : [];
+
+  historicoResumo.textContent = `Histórico de lideranças (${historico.length})`;
+  historicoLista.innerHTML = historico.length
+    ? historico
+        .map((t) => {
+          const de = t.de === null || t.de === undefined ? "sem líder" : `Agência ${t.de}`;
+          const para = t.para === null || t.para === undefined ? "sem líder" : `Agência ${t.para}`;
+          return `<li><span>${de} para ${para}</span><time>${horaCurta(t.horario)}</time></li>`;
+        })
+        .join("") + `<li class="dica">Trocas vistas pela Agência ${fonte}.</li>`
+    : `<li>Nenhuma troca registrada ainda.</li>`;
+}
+
+function iniciarMonitorLideranca() {
+  if (monitorLideranca) return;
+  atualizarLideranca();
+  monitorLideranca = setInterval(atualizarLideranca, 3000);
+}
+
+function pararMonitorLideranca() {
+  clearInterval(monitorLideranca);
+  monitorLideranca = null;
+}
 
 if (obterToken()) {
   mostrarBanco();
 }
-
-

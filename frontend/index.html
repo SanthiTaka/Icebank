@@ -1,185 +1,187 @@
 <!doctype html>
-
 <html lang="pt-BR">
   <head>
     <meta charset="UTF-8" />
-
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-
     <title>ICEIBank</title>
-
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
+      rel="stylesheet"
+    />
     <link rel="stylesheet" href="style.css" />
   </head>
 
   <body>
-    <main>
-      <h1>ICEIBank</h1>
+    <!-- LOGIN -->
+    <section id="login-section" class="login">
+      <svg class="facetas" viewBox="0 0 800 600" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+        <polygon points="520,0 800,0 800,260 640,180" />
+        <polygon points="640,180 800,260 800,520 700,380" />
+        <polygon points="0,420 180,520 120,600 0,600" />
+        <polygon points="380,600 560,470 700,600" />
+        <polygon points="0,0 220,0 90,130" />
+      </svg>
 
-      <!-- LOGIN -->
+      <div class="login-conteudo">
+        <div class="marca marca-clara">
+          <span class="marca-icone">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v20M4.9 6l14.2 12M19.1 6 4.9 18M9 3.5 12 6l3-2.5M9 20.5 12 18l3 2.5" /></svg>
+          </span>
+          ICEIBank
+        </div>
 
-      <section id="login-section">
-        <h2>Login</h2>
+        <h1>Seu banco em três agências.</h1>
+        <p class="login-texto">
+          Cada conta mora em uma agência, as transferências entre elas viajam
+          pelo RabbitMQ e, se a líder cair, outra assume.
+        </p>
 
-        <form id="login-form">
-          <label for="usuario"> Usuário </label>
+        <form id="login-form" class="cartao-login">
+          <h2>Entrar</h2>
 
-          <input type="text" id="usuario" value="admin" required />
+          <label for="usuario">Usuário</label>
+          <input type="text" id="usuario" value="admin" autocomplete="username" required />
 
-          <label for="senha"> Senha </label>
+          <label for="senha">Senha</label>
+          <input type="password" id="senha" value="123456" autocomplete="current-password" required />
 
-          <input type="password" id="senha" value="123456" required />
-
-          <button type="submit">Entrar</button>
+          <button type="submit" class="botao-primario">Entrar</button>
+          <p id="login-mensagem" class="retorno" role="status"></p>
         </form>
+      </div>
+    </section>
 
-        <p id="login-mensagem"></p>
-      </section>
-
-      <!-- BANCO -->
-
-      <section id="bank-section" hidden>
-        <h2>Operações bancárias</h2>
-
-        <button type="button" id="logout-button">Sair</button>
-
-        <hr />
-
-        <!-- AGÊNCIA -->
-
-        <label for="agencia"> Agência de entrada </label>
-
-        <select id="agencia">
-          <option value="4093">Agência 0 — Porta 4093</option>
-
-          <option value="4094">Agência 1 — Porta 4094</option>
-
-          <option value="4095">Agência 2 — Porta 4095</option>
-        </select>
-
-        <hr />
-
-        <!-- CRIAR CONTA -->
-
-        <h3>Criar conta</h3>
-
-        <div id="criar-conta-form">
-          <input type="text" id="criar-titular" placeholder="Nome do titular" />
-          <input
-            type="number"
-            id="criar-saldo"
-            placeholder="Saldo inicial"
-            step="0.01"
-            min="0"
-          />
-          <button type="button" id="criar-conta-button">Criar Conta</button>
+    <!-- BANCO -->
+    <section id="bank-section" hidden>
+      <header class="topo">
+        <div class="marca">
+          <span class="marca-icone">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v20M4.9 6l14.2 12M19.1 6 4.9 18M9 3.5 12 6l3-2.5M9 20.5 12 18l3 2.5" /></svg>
+          </span>
+          ICEIBank
         </div>
 
-        <div id="criar-conta-resultado"></div>
+        <div class="topo-acoes">
+          <label for="agencia" class="rotulo-discreto">Atendido por</label>
+          <select id="agencia">
+            <option value="4093">Agência 0 (porta 4093)</option>
+            <option value="4094">Agência 1 (porta 4094)</option>
+            <option value="4095">Agência 2 (porta 4095)</option>
+          </select>
+          <button type="button" id="logout-button" class="botao-fantasma">Sair</button>
+        </div>
+      </header>
 
-        <hr />
+      <main class="painel">
+        <div class="coluna">
+          <!-- CONSULTA + CARTÃO -->
+          <div id="consulta-form" class="barra-consulta">
+            <input type="number" id="consulta-id" placeholder="Número da conta" aria-label="Número da conta" />
+            <button type="button" id="consulta-button" class="botao-primario">Consultar</button>
+          </div>
 
-        <!-- CONSULTA -->
+          <div id="conta-resultado" class="cartao-saldo" aria-live="polite">
+            <svg class="facetas" viewBox="0 0 400 240" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+              <polygon points="250,0 400,0 400,120 320,80" />
+              <polygon points="320,80 400,120 400,240 350,170" />
+              <polygon points="0,180 90,240 0,240" />
+            </svg>
+            <div class="saldo-vazio">
+              <strong>Nenhuma conta aberta</strong>
+              <span>Digite o número de uma conta acima para ver saldo, agência e relógio vetorial.</span>
+            </div>
+          </div>
 
-        <h3>Consultar conta</h3>
+          <!-- OPERAÇÕES -->
+          <div class="bloco">
+            <div class="abas" role="tablist">
+              <button type="button" role="tab" class="aba ativa" data-aba="deposito" aria-selected="true">Depositar</button>
+              <button type="button" role="tab" class="aba" data-aba="saque" aria-selected="false">Sacar</button>
+              <button type="button" role="tab" class="aba" data-aba="transferencia" aria-selected="false">Transferir</button>
+              <button type="button" role="tab" class="aba" data-aba="criar" aria-selected="false">Nova conta</button>
+            </div>
 
-        <div id="consulta-form">
-          <input type="number" id="consulta-id" placeholder="ID da conta" />
+            <div id="deposito-form" class="formulario" data-painel="deposito">
+              <label for="deposito-id">Conta</label>
+              <input type="number" id="deposito-id" placeholder="Ex.: 3" />
+              <label for="deposito-valor">Valor (R$)</label>
+              <input type="number" id="deposito-valor" placeholder="0,00" step="0.01" min="0.01" />
+              <button type="button" id="deposito-button" class="botao-primario">Depositar</button>
+              <div id="deposito-resultado" class="retorno" role="status"></div>
+            </div>
 
-          <button type="button" id="consulta-button">Consultar</button>
+            <div id="saque-form" class="formulario" data-painel="saque" hidden>
+              <label for="saque-id">Conta</label>
+              <input type="number" id="saque-id" placeholder="Ex.: 3" />
+              <label for="saque-valor">Valor (R$)</label>
+              <input type="number" id="saque-valor" placeholder="0,00" step="0.01" min="0.01" />
+              <button type="button" id="saque-button" class="botao-primario">Sacar</button>
+              <div id="saque-resultado" class="retorno" role="status"></div>
+            </div>
+
+            <div id="transferencia-form" class="formulario" data-painel="transferencia" hidden>
+              <div class="dupla">
+                <div>
+                  <label for="transferencia-origem">Conta de origem</label>
+                  <input type="number" id="transferencia-origem" placeholder="Ex.: 3" />
+                </div>
+                <div>
+                  <label for="transferencia-destino">Conta de destino</label>
+                  <input type="number" id="transferencia-destino" placeholder="Ex.: 4" />
+                </div>
+              </div>
+              <label for="transferencia-valor">Valor (R$)</label>
+              <input type="number" id="transferencia-valor" placeholder="0,00" step="0.01" min="0.01" />
+              <p class="dica">Se o destino for de outra agência, o crédito chega pela fila do RabbitMQ.</p>
+              <button type="button" id="transferencia-button" class="botao-primario">Transferir</button>
+              <div id="transferencia-resultado" class="retorno" role="status"></div>
+            </div>
+
+            <div id="criar-conta-form" class="formulario" data-painel="criar" hidden>
+              <label for="criar-titular">Titular</label>
+              <input type="text" id="criar-titular" placeholder="Nome completo" />
+              <label for="criar-saldo">Saldo inicial (R$)</label>
+              <input type="number" id="criar-saldo" placeholder="0,00" step="0.01" min="0" />
+              <p class="dica">A conta nasce na agência que está atendendo (escolhida no topo).</p>
+              <button type="button" id="criar-conta-button" class="botao-primario">Criar conta</button>
+              <div id="criar-conta-resultado" class="retorno" role="status"></div>
+            </div>
+          </div>
         </div>
 
-        <div id="conta-resultado"></div>
+        <div class="coluna">
+          <!-- LIDERANÇA (Sprint 3) -->
+          <div class="bloco">
+            <div class="bloco-topo">
+              <h2 id="lider-titulo">Consultando agências</h2>
+              <span id="lider-ativas" class="selo">0/3 no ar</span>
+            </div>
+            <p id="lider-atualizado" class="dica">Status do algoritmo do valentão, atualizado a cada 3 s.</p>
+            <div id="cluster" class="cluster"></div>
+            <details class="historico">
+              <summary id="historico-resumo">Histórico de lideranças</summary>
+              <ol id="historico-lista"></ol>
+            </details>
+          </div>
 
-        <hr />
-
-        <!-- EXTRATO (funcionalidade adicional do Sprint 1) -->
-
-        <h3>Extrato bancário</h3>
-
-        <div id="extrato-form">
-          <input type="number" id="extrato-id" placeholder="ID da conta" />
-          <button type="button" id="extrato-button">Ver Extrato</button>
+          <!-- EXTRATO -->
+          <div class="bloco">
+            <div class="bloco-topo">
+              <h2>Extrato</h2>
+            </div>
+            <div id="extrato-form" class="barra-consulta compacta">
+              <input type="number" id="extrato-id" placeholder="Número da conta" aria-label="Conta do extrato" />
+              <button type="button" id="extrato-button" class="botao-secundario">Ver extrato</button>
+            </div>
+            <div id="extrato-resultado" aria-live="polite">
+              <p class="dica">Cada lançamento mostra o carimbo do relógio vetorial em que aconteceu.</p>
+            </div>
+          </div>
         </div>
-
-        <div id="extrato-resultado"></div>
-
-        <hr />
-
-        <!-- DEPÓSITO -->
-
-        <h3>Depósito</h3>
-
-        <div id="deposito-form">
-          <input type="number" id="deposito-id" placeholder="ID da conta" />
-
-          <input
-            type="number"
-            id="deposito-valor"
-            placeholder="Valor"
-            step="0.01"
-            min="0.01"
-          />
-
-          <button type="button" id="deposito-button">Depositar</button>
-        </div>
-
-        <div id="deposito-resultado"></div>
-
-        <hr />
-
-        <!-- SAQUE -->
-
-        <h3>Saque</h3>
-
-        <div id="saque-form">
-          <input type="number" id="saque-id" placeholder="ID da conta" />
-
-          <input
-            type="number"
-            id="saque-valor"
-            placeholder="Valor"
-            step="0.01"
-            min="0.01"
-          />
-
-          <button type="button" id="saque-button">Sacar</button>
-        </div>
-
-        <div id="saque-resultado"></div>
-
-        <hr />
-
-        <!-- TRANSFERÊNCIA -->
-
-        <h3>Transferência</h3>
-
-        <div id="transferencia-form">
-          <input
-            type="number"
-            id="transferencia-origem"
-            placeholder="Conta de origem"
-          />
-
-          <input
-            type="number"
-            id="transferencia-destino"
-            placeholder="Conta de destino"
-          />
-
-          <input
-            type="number"
-            id="transferencia-valor"
-            placeholder="Valor"
-            step="0.01"
-            min="0.01"
-          />
-
-          <button type="button" id="transferencia-button">Transferir</button>
-        </div>
-
-        <div id="transferencia-resultado"></div>
-      </section>
-    </main>
+      </main>
+    </section>
 
     <script src="./script.js"></script>
   </body>

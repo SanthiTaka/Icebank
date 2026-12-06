@@ -8,6 +8,7 @@ import 'services/armazenamento_local.dart';
 import 'services/banco_repositorio.dart';
 import 'services/lideranca_service.dart';
 import 'services/sessao.dart';
+import 'tema.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -54,10 +55,7 @@ class IceibankApp extends StatelessWidget {
     return MaterialApp(
       title: 'ICEIBank',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        colorSchemeSeed: Colors.indigo,
-        useMaterial3: true,
-      ),
+      theme: temaIceibank(),
       // Com token guardado o app abre direto na tela principal, inclusive
       // offline (offline-first). Sem token, ou após um 401, volta ao login.
       home: ListenableBuilder(

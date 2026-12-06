@@ -13,6 +13,13 @@ public class Conta {
     private double saldo;
 
     /*
+     * Sprint 4 (2PC): valor reservado por transações distribuídas que ainda
+     * não terminaram. O dinheiro continua no saldo, mas não pode ser gasto
+     * (ver SaldoUtil.saldoDisponivel).
+     */
+    private double reservado;
+
+    /*
      * Histórico de transações da conta (funcionalidade adicional do Sprint 1,
      * restaurada no Sprint 3). Cada item guarda o carimbo do relógio vetorial
      * do evento que alterou a conta.
@@ -51,6 +58,14 @@ public class Conta {
 
     public void setSaldo(double saldo) {
         this.saldo = saldo;
+    }
+
+    public double getReservado() {
+        return reservado;
+    }
+
+    public void setReservado(double reservado) {
+        this.reservado = reservado;
     }
 
     public List<Map<String, Object>> getTransacoes() {

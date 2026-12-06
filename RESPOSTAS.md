@@ -527,8 +527,80 @@ O `BullyService` registra cada troca de líder vista pela agência (inclusive "s
 
 Evidência: `evidencias/sprint3/funcionalidade-adicional.png`.
 
+
 ---
 
 ## Declaração de uso de IA (Sprint 3)
 
 Este sprint foi desenvolvido com apoio do Claude (Anthropic), usado para analisar o código dos Sprints 1 e 2, propor e redigir a implementação (backend Java e app Flutter) e revisar as respostas acima. Todo o código foi revisado, executado e testado por mim (prints em `evidencias/sprint3/`), e sei explicar e defender cada trecho entregue.
+
+
+---
+
+# SPRINT 4
+
+> Transações distribuídas com Two-Phase Commit (2PC), persistência atômica,
+> containers (Docker Compose) e nuvem local (LocalStack).
+> O roteiro traz o código de referência em Node.js; aqui ele foi adaptado ao
+> backend em Java/Spring Boot dos sprints anteriores (seção 11 do roteiro).
+
+### Como o roteiro foi adaptado ao Java
+
+| Roteiro (Node) | ICEIBank (Java) |
+| --- | --- |
+| `config.js` | `config/AgenciaConfig.java` (agora lê `PORTA_BASE`, `AGENCIAS_HOSTS`, `AGENCIA_URL_<id>`, `DATA_DIR` e `TOKEN_INTERNO`) |
+| `services/armazenamento.js` | `services/EstadoDuravel.java` |
+| `services/saldo.js` | `services/SaldoUtil.java` |
+| `contasController.js` | `services/ContasService.java` + `controller/ContasController.java` |
+| `middlewares/autenticacaoInterna.js` | `seguranca/AutenticacaoInternaFilter.java` |
+| `services/clienteInterno.js` | `services/ClienteInterno.java` |
+
+Diferenças importantes:
+
+- **Concorrência.** No Node cada requisição roda sem ser interrompida; em Java cada requisição roda numa thread do Tomcat. Toda mudança de estado acontece dentro de `synchronized (estado)`, e `EstadoDuravel.salvar()` é `synchronized` no mesmo objeto.
+- **Rotas e portas.** As rotas públicas dos sprints anteriores foram mantidas (`/contas/{id}/deposito`, `/contas/{id}/saque`, corpo `{titular, saldo}` na criação), porque o frontend e o app dependem delas. No compose, cada agência responde em duas portas: 4000/4001/4002 (roteiro) e 4093/4094/4095 (sprints anteriores).
+- **JWT.** As rotas públicas continuam exigindo o JWT do Sprint 1. As rotas internas não usam JWT: usam o token compartilhado.
+- **RabbitMQ.** Com o 2PC, a mensageria do Sprint 2 deixa de ser usada nas transferências e fica opcional (`MENSAGERIA_ATIVA=true` liga os consumidores).
+
+---
+
+## 17. Sprint 4 — Parte A: Persistência, containers e rotas internas (Seção 5.10)
+
+### 1. Por que gravar num temporário e depois renomear, em vez de sobrescrever o arquivo definitivo?
+
+Porque escrever um arquivo não é uma operação atômica: o sistema operacional grava em blocos, e a agência pode cair no meio. Se a agência sobrescrevesse `estado-agencia-0.json` direto e caísse no meio da escrita, o disco poderia ficar com um arquivo truncado (o JSON pela metade, que nem abre), com uma mistura do conteúdo novo no começo e do antigo no fim, ou até vazio (o arquivo é truncado ao ser aberto para escrita). Em todos os casos, ao reiniciar, a agência perderia todas as contas e promessas, ou nem conseguiria subir.
+
+Em `EstadoDuravel.salvar()` a escrita vai para `estado-agencia-0.json.tmp`. O `FileChannel.force(true)` (o `fsync`) garante que os bytes saíram do cache e estão no disco. Só então o `Files.move(..., ATOMIC_MOVE)` troca o nome. A renomeação é atômica: quem lê o arquivo depois de uma queda encontra **o estado antigo inteiro ou o novo inteiro**, nunca algo no meio. Sem o `fsync`, a renomeação poderia chegar ao disco antes do conteúdo, e depois de uma queda de energia o arquivo novo apareceria vazio.
+
+### 2. Sem o volume, o que acontece com as contas depois de `docker compose down` + `up`? E com um participante no meio de um 2PC?
+
+O disco de um container é efêmero: `docker compose down` remove os containers e, com eles, tudo que estava em `/dados`. Ao subir de novo, cada agência começaria com `[ESTADO] Nenhum estado salvo` e as contas teriam sumido. Com o volume nomeado (`dados-0`), o `/dados` fica fora do container e sobrevive ao `down`/`up` e ao `docker compose restart` (é o que a evidência `persistencia-volume.png` mostra). Só `docker compose down -v` apaga os volumes.
+
+Se um participante perdesse o disco no meio de um 2PC, ele esqueceria **a promessa**: que votou SIM para a transação, qual operação era e quanto dinheiro estava reservado. Isso quebra o protocolo de dois jeitos:
+
+- se a decisão for COMMIT, o coordenador reentrega o `decidir`, e o participante responde "transação desconhecida": o débito ou o crédito nunca acontece, mas o outro lado já aplicou. O dinheiro é criado ou destruído;
+- a reserva some junto com o resto. Antes do COMMIT chegar, o mesmo dinheiro pode ser sacado por outra operação, e o voto SIM, que era uma garantia, vira mentira.
+
+O 2PC parte da premissa de que quem vota SIM consegue cumprir a promessa depois de qualquer queda. Sem disco durável, essa premissa não vale.
+
+### 3. O relógio vetorial não é persistido. Isso pode violar a causalidade registrada nos logs?
+
+Pode. Os eventos antigos continuam no `eventos-agencia-N.jsonl` (que está no volume), mas o vetor em memória volta para `[0,0,0]`.
+
+Cenário concreto: antes de cair, a Agência 0 registrou um depósito com vetor `[5,2,1]`. Ela reinicia com `[0,0,0]` e faz outro depósito, registrado como `[1,0,0]`. Pela ordem real, o segundo depósito aconteceu **depois** do primeiro, mas `[1,0,0] < [5,2,1]`: o `MesclarLogs` colocaria o evento novo **antes** do antigo e ainda concluiria que o antigo "causou" o novo ao contrário. Pior: uma mensagem que sai da agência reiniciada com `[1,0,0]` pode chegar a uma agência que já viu `[5,...]`, e o `max` dela simplesmente ignora o contador zerado. A partir daí, vetores de eventos diferentes da mesma agência podem até ficar iguais. O mesmo afeta a sincronização offline-first do Sprint 3: depois do reinício, o vetor que o app guardou não bate mais com o da agência, e toda pendente vira um conflito 409, mesmo que nada tenha mudado de fato.
+
+Correção simples: persistir o vetor junto com o resto do estado. A cada evento, o vetor é gravado no `estado-agencia-N.json`. Se gravar a cada evento custar caro, outra opção é, ao subir, ler o último vetor registrado no próprio log de eventos da agência e continuar a partir dele. Uma terceira variante é guardar um "número de encarnação" que aumenta a cada reinício e entra na comparação.
+
+### 4. Quais são os limites do token interno compartilhado? O que seria mais robusto?
+
+- **Um segredo para todos.** Qualquer agência, ou qualquer pessoa que descubra o token, pode chamar qualquer rota interna de qualquer outra agência e se passar por ela: votar no lugar de outra, mandar `decidir` com COMMIT, anunciar-se líder. Não há como saber **quem** fez a chamada, só que ela conhecia o segredo.
+- **Viaja em texto puro.** As agências falam HTTP, sem TLS. Quem estiver na mesma rede e capturar uma requisição lê o cabeçalho `x-token-interno` e passa a ter acesso total. Também é possível repetir (replay) uma requisição capturada.
+- **Rotação difícil.** Trocar o token exige reiniciar todas as agências ao mesmo tempo. Se ele vazar, não há como revogar só uma agência.
+- **Fica em variáveis de ambiente**, visíveis para quem consegue rodar `docker inspect` na máquina.
+
+O que é mais robusto:
+
+- **TLS mútuo (mTLS).** Cada agência tem um certificado próprio, assinado por uma autoridade interna. A conexão é criptografada e cada lado prova quem é. Assim, dá para autorizar por identidade (só a líder pode mandar `decidir`) e revogar o certificado de uma agência sem mexer nas outras.
+- **Rede privada.** As rotas internas ficam numa rede que não é exposta para fora (no compose, só as rotas públicas seriam publicadas). Isso diminui quem consegue sequer tentar.
+- **Tokens assinados e com validade curta** (JWT entre serviços, com o id da agência emissora), ou assinatura HMAC de cada requisição com carimbo de tempo, contra replay.
+- Guardar o segredo num cofre (Docker secrets, AWS Secrets Manager) em vez de variável de ambiente.

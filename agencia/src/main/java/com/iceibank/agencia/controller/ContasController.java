@@ -21,6 +21,7 @@ import com.iceibank.agencia.services.CompararVetores;
 import com.iceibank.agencia.services.ContasService;
 import com.iceibank.agencia.services.RegistroEventos;
 import com.iceibank.agencia.services.RelogioVetorial;
+import com.iceibank.agencia.services.SaldoUtil;
 import com.iceibank.agencia.services.TransferenciasService;
 
 @RestController
@@ -74,6 +75,9 @@ public class ContasController {
         corpo.put("id", conta.getId());
         corpo.put("titular", conta.getTitular());
         corpo.put("saldo", conta.getSaldo());
+        // Sprint 4: reserva de fundos do 2PC
+        corpo.put("reservado", conta.getReservado());
+        corpo.put("disponivel", SaldoUtil.saldoDisponivel(conta));
         corpo.put("agencia", contasService.getIdAgencia());
         corpo.put("vetorAtual", relogioVetorial.obterVetorAtual());
         return corpo;
@@ -130,7 +134,8 @@ public class ContasController {
 
         timestampVetorial = relogioVetorial.eventoLocal();
 
-        contaCriada.registrarTransacao(
+        contasService.registrarTransacao(
+                contaCriada,
                 "CRIAR_CONTA",
                 contaCriada.getSaldo(),
                 timestampVetorial
@@ -289,7 +294,8 @@ public class ContasController {
         Conta contaAtualizada =
                 contasService.depositar(id, valor);
 
-        contaAtualizada.registrarTransacao(
+        contasService.registrarTransacao(
+                contaAtualizada,
                 "DEPOSITO",
                 valor,
                 timestampVetorial
@@ -340,8 +346,9 @@ public class ContasController {
                 contasService.sacar(id, valor);
 
         if (contaAtualizada == null) {
+            // Sprint 4: 422 e checagem pelo saldo disponível (sem o reservado)
             return erro(
-                    HttpStatus.BAD_REQUEST,
+                    HttpStatus.UNPROCESSABLE_ENTITY,
                     "Saldo insuficiente."
             );
         }
@@ -349,7 +356,8 @@ public class ContasController {
         int[] timestampVetorial =
                 relogioVetorial.eventoLocal();
 
-        contaAtualizada.registrarTransacao(
+        contasService.registrarTransacao(
+                contaAtualizada,
                 "SAQUE",
                 valor,
                 timestampVetorial
@@ -462,15 +470,15 @@ public class ContasController {
 
                 vetor = relogioVetorial.eventoLocal();
                 contasService.depositar(id, valor);
-                conta.registrarTransacao("DEPOSITO_OFFLINE", valor, vetor);
+                contasService.registrarTransacao(conta, "DEPOSITO_OFFLINE", valor, vetor);
 
             } else if ("SAQUE".equals(tipo)) {
 
                 if (contasService.sacar(id, valor) == null) {
-                    return erro(HttpStatus.BAD_REQUEST, "Saldo insuficiente.");
+                    return erro(HttpStatus.UNPROCESSABLE_ENTITY, "Saldo insuficiente.");
                 }
                 vetor = relogioVetorial.eventoLocal();
-                conta.registrarTransacao("SAQUE_OFFLINE", valor, vetor);
+                contasService.registrarTransacao(conta, "SAQUE_OFFLINE", valor, vetor);
 
             } else if ("TRANSFERENCIA".equals(tipo)) {
 
