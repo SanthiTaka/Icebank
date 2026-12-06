@@ -1,21 +1,28 @@
 package com.iceibank.agencia.services;
 
-import java.io.IOException;
+import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
 import com.iceibank.agencia.config.AgenciaConfig;
-import com.iceibank.agencia.model.Conta;
-import com.iceibank.agencia.model.MensagemCredito;
 
 /**
- * Regra de negócio da transferência (local ou entre agências via RabbitMQ),
- * extraída do controller no Sprint 3 para ser reaproveitada tanto por
- * POST /transferencias quanto pela sincronização offline-first
- * (POST /contas/{id}/sincronizar com tipo TRANSFERENCIA).
+ * Regra de negócio da transferência, usada por POST /transferencias e pela
+ * sincronização offline-first (POST /contas/{id}/sincronizar).
+ *
+ * Sprint 4: TODA transferência passa pelo Two-Phase Commit. Até o Sprint 3 a
+ * agência de origem debitava e depois publicava o crédito no RabbitMQ; se a
+ * agência caísse entre os dois passos, o dinheiro sumia. Agora:
+ * - qualquer agência recebe o pedido do cliente;
+ * - quem COORDENA o 2PC é sempre a líder eleita pelo Bully. Se esta agência
+ *   não é a líder, encaminha o pedido para ela (POST /2pc/coordenar);
+ * - o cliente recebe 200 (COMMIT), 422 (ABORT, com os motivos) ou 503 (sem
+ *   líder ou coordenador inacessível: nada foi aplicado, ou o 2PC resolve
+ *   sozinho na recuperação).
  */
 @Service
 public class TransferenciasService {
@@ -28,217 +35,77 @@ public class TransferenciasService {
             corpo.put("erro", mensagem);
             return new Resultado(status, corpo);
         }
-
-        static Resultado ok(String mensagem) {
-            Map<String, Object> corpo = new LinkedHashMap<>();
-            corpo.put("mensagem", mensagem);
-            return new Resultado(HttpStatus.OK, corpo);
-        }
     }
 
-    private final ContasService contasService;
-    private final RelogioVetorial relogioVetorial;
-    private final RegistroEventos registroEventos;
-    private final MensageriaService mensageriaService;
+    /* espera da agência que encaminha: as duas fases cabem com folga */
+    private static final Duration TIMEOUT_ENCAMINHAMENTO = Duration.ofSeconds(15);
+
+    private final int idAgencia;
+    private final BullyService bully;
+    private final Coordenador2PC coordenador;
+    private final ClienteInterno clienteInterno;
 
     public TransferenciasService(
-            ContasService contasService,
-            RelogioVetorial relogioVetorial,
-            RegistroEventos registroEventos,
-            MensageriaService mensageriaService
+            @Value("${server.port:4093}") int porta,
+            BullyService bully,
+            Coordenador2PC coordenador,
+            ClienteInterno clienteInterno
     ) {
-        this.contasService = contasService;
-        this.relogioVetorial = relogioVetorial;
-        this.registroEventos = registroEventos;
-        this.mensageriaService = mensageriaService;
+        this.idAgencia = porta - AgenciaConfig.PORTA_BASE;
+        this.bully = bully;
+        this.coordenador = coordenador;
+        this.clienteInterno = clienteInterno;
     }
 
-    public Resultado transferir(Long origem, Long destino, double valor)
-            throws IOException {
+    /** Pedido vindo de um cliente (frontend, app ou PowerShell). */
+    public Resultado transferir(Long origem, Long destino, double valor) {
 
         if (valor <= 0) {
-            return Resultado.erro(
-                    HttpStatus.BAD_REQUEST,
-                    "O valor da transferência deve ser maior que zero"
-            );
+            return Resultado.erro(HttpStatus.BAD_REQUEST, "O valor da transferência deve ser maior que zero.");
         }
-
         if (origem.equals(destino)) {
-            return Resultado.erro(
-                    HttpStatus.BAD_REQUEST,
-                    "As contas de origem e destino devem ser diferentes"
-            );
+            return Resultado.erro(HttpStatus.BAD_REQUEST, "As contas de origem e destino devem ser diferentes.");
         }
 
-        int agenciaAtual = contasService.getIdAgencia();
-        int agenciaDestino =
-                AgenciaConfig.agenciaResponsavel(destino.intValue());
-
-        if (!contasService.pertenceAEstaAgencia(origem)) {
-            return Resultado.erro(
-                    HttpStatus.BAD_REQUEST,
-                    "A conta de origem não pertence a esta agência"
-            );
+        Integer lider = bully.obterLiderAtual();
+        if (lider == null) {
+            return Resultado.erro(HttpStatus.SERVICE_UNAVAILABLE, "Sem líder eleito no momento. Tente novamente.");
         }
 
-        if (contasService.buscar(origem) == null) {
-            return Resultado.erro(
-                    HttpStatus.NOT_FOUND,
-                    "Conta de origem não encontrada"
-            );
+        if (lider == idAgencia) {
+            return coordenarAqui(origem, destino, valor);
         }
 
-        // =====================================================
-        // TRANSFERÊNCIA LOCAL
-        // =====================================================
-
-        if (agenciaDestino == agenciaAtual) {
-
-            Conta contaDestino = contasService.buscar(destino);
-
-            if (contaDestino == null) {
-                return Resultado.erro(
-                        HttpStatus.NOT_FOUND,
-                        "Conta de destino não encontrada"
-                );
-            }
-
-            // checagem de saldo + débito atômicos
-            Conta contaOrigem = contasService.sacar(origem, valor);
-
-            if (contaOrigem == null) {
-                return Resultado.erro(
-                        HttpStatus.BAD_REQUEST,
-                        "Saldo insuficiente"
-                );
-            }
-
-            int[] vetorDebito = relogioVetorial.eventoLocal();
-
-            contaOrigem.registrarTransacao(
-                    "TRANSFERENCIA_DEBITO",
-                    valor,
-                    vetorDebito
-            );
-
-            registroEventos.registrar(
-                    "TRANSFERENCIA_DEBITO",
-                    vetorDebito,
-                    Map.of(
-                            "idOrigem", origem,
-                            "idDestino", destino,
-                            "valor", valor,
-                            "saldoOrigem", contaOrigem.getSaldo()
-                    )
-            );
-
-            contasService.depositar(destino, valor);
-
-            int[] vetorCredito = relogioVetorial.eventoLocal();
-
-            contaDestino.registrarTransacao(
-                    "TRANSFERENCIA_CREDITO",
-                    valor,
-                    vetorCredito
-            );
-
-            registroEventos.registrar(
-                    "TRANSFERENCIA_CREDITO",
-                    vetorCredito,
-                    Map.of(
-                            "idOrigem", origem,
-                            "idDestino", destino,
-                            "valor", valor,
-                            "saldoDestino", contaDestino.getSaldo()
-                    )
-            );
-
-            return Resultado.ok("Transferência concluída (mesma agência).");
-        }
-
-        // =====================================================
-        // TRANSFERÊNCIA ENTRE AGÊNCIAS (RabbitMQ - Sprint 2)
-        // =====================================================
-
-        Conta contaOrigem = contasService.sacar(origem, valor);
-
-        if (contaOrigem == null) {
-            return Resultado.erro(
-                    HttpStatus.BAD_REQUEST,
-                    "Saldo insuficiente"
-            );
-        }
-
-        int[] vetorDebito = relogioVetorial.eventoLocal();
-
-        contaOrigem.registrarTransacao(
-                "TRANSFERENCIA_DEBITO",
-                valor,
-                vetorDebito
-        );
-
-        registroEventos.registrar(
-                "TRANSFERENCIA_DEBITO",
-                vetorDebito,
-                Map.of(
-                        "idOrigem", origem,
-                        "idDestino", destino,
-                        "valor", valor,
-                        "agenciaDestino", agenciaDestino,
-                        "saldoOrigem", contaOrigem.getSaldo()
-                )
-        );
-
-        int[] vetorEnvio = relogioVetorial.aoEnviar();
-
-        MensagemCredito mensagem = new MensagemCredito(
-                destino,
-                valor,
-                vetorEnvio,
-                agenciaAtual
-        );
-
+        // não sou a líder: encaminho o pedido para ela coordenar
         try {
-            mensageriaService.publicarCredito(agenciaDestino, mensagem);
-
-            registroEventos.registrar(
-                    "TRANSFERENCIA_PUBLICADA",
-                    vetorEnvio,
-                    Map.of(
-                            "idOrigem", origem,
-                            "idDestino", destino,
-                            "valor", valor,
-                            "agenciaDestino", agenciaDestino
-                    )
-            );
-
-            return Resultado.ok(
-                    "Transferência publicada para a agência de destino (entrega assíncrona)."
-            );
-
-        } catch (Exception e) {
-
-            // Limitação conhecida (Sprint 4): o débito não é revertido.
-            int[] vetorFalha = relogioVetorial.eventoLocal();
-
-            registroEventos.registrar(
-                    "PUBLICACAO_RABBITMQ_FALHOU",
-                    vetorFalha,
-                    Map.of(
-                            "idOrigem", origem,
-                            "idDestino", destino,
-                            "valor", valor,
-                            "erro",
-                            e.getMessage() == null
-                                    ? "Erro ao publicar mensagem"
-                                    : e.getMessage()
-                    )
-            );
-
-            return Resultado.erro(
-                    HttpStatus.BAD_GATEWAY,
-                    "Falha ao publicar transferência no RabbitMQ"
-            );
+            Map<String, Object> corpo = new LinkedHashMap<>();
+            corpo.put("idOrigem", origem);
+            corpo.put("idDestino", destino);
+            corpo.put("valor", valor);
+            ClienteInterno.Resposta resposta = clienteInterno.post(
+                    AgenciaConfig.urlDe(lider) + "/2pc/coordenar", corpo, TIMEOUT_ENCAMINHAMENTO);
+            HttpStatus status = HttpStatus.resolve(resposta.status());
+            return new Resultado(status == null ? HttpStatus.BAD_GATEWAY : status, new LinkedHashMap<>(resposta.corpo()));
+        } catch (Exception erro) {
+            return Resultado.erro(HttpStatus.SERVICE_UNAVAILABLE,
+                    "Coordenador indisponível. Nada foi aplicado ou o 2PC resolverá sozinho; consulte o saldo e tente novamente.");
         }
+    }
+
+    /** Rota interna POST /2pc/coordenar: outra agência pede para esta líder coordenar. */
+    public Resultado coordenarComoLider(Long origem, Long destino, double valor) {
+        Integer lider = bully.obterLiderAtual();
+        if (lider == null || lider != idAgencia) {
+            return Resultado.erro(HttpStatus.CONFLICT, "Esta agência não é a líder.");
+        }
+        return coordenarAqui(origem, destino, valor);
+    }
+
+    private Resultado coordenarAqui(Long origem, Long destino, double valor) {
+        Map<String, Object> resumo = coordenador.coordenar(origem, destino, valor);
+        HttpStatus status = "COMMIT".equals(resumo.get("resultado"))
+                ? HttpStatus.OK
+                : HttpStatus.UNPROCESSABLE_ENTITY;
+        return new Resultado(status, resumo);
     }
 }

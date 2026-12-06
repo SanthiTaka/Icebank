@@ -29,6 +29,15 @@ services:
     ports: ["4000:4000", "4093:4000"]
     volumes: ["dados-0:/dados"]
     restart: on-failure
+    # Funcionalidade adicional: o Docker chama GET /saude a cada 10 s. Com 503
+    # (disco de estado sem gravação) ou sem resposta 3 vezes seguidas, a
+    # agência aparece como "unhealthy" no docker compose ps.
+    healthcheck: &saude
+      test: ["CMD-SHELL", "curl -fsS -o /dev/null http://localhost:$$((4000 + AGENCIA_ID))/saude || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 60s
   agencia-1:
     build: ./agencia
     environment:
@@ -38,6 +47,7 @@ services:
     ports: ["4001:4001", "4094:4001"]
     volumes: ["dados-1:/dados"]
     restart: on-failure
+    healthcheck: *saude
   agencia-2:
     build: ./agencia
     environment:
@@ -47,6 +57,7 @@ services:
     ports: ["4002:4002", "4095:4002"]
     volumes: ["dados-2:/dados"]
     restart: on-failure
+    healthcheck: *saude
   localstack:
     profiles: ["nuvem"]   # só sobe com: docker compose --profile nuvem up
     image: localstack/localstack

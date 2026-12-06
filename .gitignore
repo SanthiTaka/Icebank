@@ -18,3 +18,4 @@ desktop.ini
 .env
 agencia/data/
 serverless/build/
+scripts/sprint4/*.log

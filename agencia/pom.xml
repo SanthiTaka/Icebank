@@ -74,6 +74,29 @@
     <scope>runtime</scope>
 </dependency>
 
+        <!-- Sprint 4 - Parte F: publica o resultado das transferências no SNS
+             (LocalStack). Só o cliente HTTP leve (url-connection), sem Netty. -->
+        <dependency>
+            <groupId>software.amazon.awssdk</groupId>
+            <artifactId>sns</artifactId>
+            <version>2.28.0</version>
+            <exclusions>
+                <exclusion>
+                    <groupId>software.amazon.awssdk</groupId>
+                    <artifactId>netty-nio-client</artifactId>
+                </exclusion>
+                <exclusion>
+                    <groupId>software.amazon.awssdk</groupId>
+                    <artifactId>apache-client</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>
+        <dependency>
+            <groupId>software.amazon.awssdk</groupId>
+            <artifactId>url-connection-client</artifactId>
+            <version>2.28.0</version>
+        </dependency>
+
     </dependencies>
 
     <build>
@@ -85,4 +108,4 @@
         </plugins>
     </build>
 
-</project>
+</project>

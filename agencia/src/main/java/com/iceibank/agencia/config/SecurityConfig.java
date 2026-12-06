@@ -59,7 +59,9 @@ public class SecurityConfig {
                 // compartilhado entre as agências, verificado pelo
                 // AutenticacaoInternaFilter. GET /bully/lider e /bully/status
                 // continuam públicos para o frontend e o app.
-                .requestMatchers("/auth/login", "/bully/**", "/2pc/**")
+                // GET /saude (funcionalidade adicional do Sprint 4) é público:
+                // o healthcheck do Docker o chama sem credenciais.
+                .requestMatchers("/auth/login", "/bully/**", "/2pc/**", "/saude")
                 .permitAll()
                 .anyRequest()
                 .authenticated()
