@@ -996,3 +996,20 @@ Três níveis de status:
 - `saude-nuvem.png`: com o LocalStack parado, a transferência conclui, mas a líder passa a `DEGRADADO` com o alerta de que o comprovante não foi gerado (o caso da tarefa 4 da Parte F, agora visível sem ler logs). Com o LocalStack de volta, a próxima publicação dá `OK` e o status volta a `UP`.
 
 **Por que esta funcionalidade:** ela junta os temas do sprint. O disco é o que torna o 2PC possível (Parte A), as transações em dúvida são o bloqueio do 2PC (Parte D) e a nuvem é a Parte F. É também o que um operador olharia primeiro num sistema em containers: o Docker (ou um orquestrador como o Kubernetes) usa o healthcheck para saber quando reiniciar ou tirar uma instância do ar.
+
+## 24. Sprint 4 — Continuidade dos sprints anteriores
+
+O que os Sprints 1 a 3 entregaram continua funcionando com as agências em containers e o 2PC (`scripts/sprint4/continuidade.cmd`):
+
+- **JWT (Sprint 1):** sem token, `GET /contas/0` responde 401; o login emite o token, senha errada dá 401 e um token emitido por uma agência é aceito pelas outras (mesma chave). As rotas `/2pc/**` usam o token interno, separado do JWT dos usuários.
+- **Portas e CORS:** o compose publica as portas `4093`–`4095` dos sprints anteriores, então o frontend e o app não mudaram de endereço; o preflight vindo do Live Server (`http://127.0.0.1:5500`) recebe `Access-Control-Allow-Origin`.
+- **Contratos do frontend e do app:** a resposta de `POST /transferencias` manteve `mensagem` (COMMIT) e `erro` (ABORT), os campos que as duas telas mostram, e ganhou `txId`, `resultado` e `coordenador`. `GET /bully/status` (painel de liderança, Sprint 3) e `POST /contas/{id}/sincronizar` (fila offline do app: 200 com o vetor atual, 409 com um vetor antigo) respondem como antes. A transferência sincronizada também passa pelo 2PC.
+- **Frontend web:** o script serve a pasta `frontend/` na porta 5500 (como o Live Server), abre num Edge sem janela, faz login, consulta a conta 0 e transfere R$ 25 para a conta 1 pela interface. A tela mostra "Transferência concluída pelo 2PC", o coordenador e o `txId`, e o painel de liderança mostra a Agência 2 como líder com as 3 no ar.
+
+Evidências: `continuidade-api.png` e `continuidade-frontend.png`.
+
+---
+
+## Declaração de uso de IA (Sprint 4)
+
+Este sprint foi desenvolvido com apoio do Claude (Anthropic), usado para adaptar ao Java o código de referência em Node.js do roteiro (persistência atômica, participante e coordenador do 2PC, token interno, `transacoes.js`), escrever o Docker Compose, as Lambdas e o `init.sh` do LocalStack, criar os scripts de teste que geram os prints e redigir as respostas acima a partir dos resultados reais dos testes. Todo o código foi revisado, executado e testado por mim (prints em `evidencias/sprint4/`), e sei explicar e defender cada trecho entregue.

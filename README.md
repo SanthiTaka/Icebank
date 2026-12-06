@@ -9,7 +9,7 @@ O mesmo código roda três vezes, uma por agência. Cada agência é dona de uma
 | 1      | API REST / MVC + web  | Relógio de Lamport, JWT                           | `sprint-1` |
 | 2      | RabbitMQ (pub/sub)    | Relógio vetorial                                  | `sprint-2` |
 | 3      | App Flutter           | Consenso: eleição de líder (Bully) + offline-first | `sprint-3` |
-| 4      | Containers            | Transações distribuídas (2PC/Saga)                | -          |
+| 4      | Docker + LocalStack   | Transações distribuídas (2PC), persistência atômica | `sprint-4` |
 
 | Agência   | Porta  | Contas                |
 | --------- | ------ | --------------------- |
@@ -17,7 +17,34 @@ O mesmo código roda três vezes, uma por agência. Cada agência é dona de uma
 | Agência 1 | `4094` | IDs `1, 4, 7, 10...`  |
 | Agência 2 | `4095` | IDs `2, 5, 8, 11...`  |
 
-As portas são `4000 + OFFSET`, com OFFSET 93 (`AgenciaConfig.java`).
+As portas são `4000 + OFFSET`, com OFFSET 93 (`AgenciaConfig.java`). No Docker (Sprint 4), cada agência também responde em `4000`, `4001` e `4002` (a porta interna do container); as portas `4093`–`4095` continuam publicadas para o frontend e o app.
+
+---
+
+## 🐳 Arquitetura (Sprint 4)
+
+```text
+   Frontend web / App Flutter            transacoes.js (observabilidade)
+            │ REST + JWT (4093-4095)          │ x-token-interno
+            ▼                                 ▼
+  ┌──────────────────── docker compose ─────────────────────────────┐
+  │  agencia-0 :4000       agencia-1 :4001       agencia-2 :4002     │
+  │  volume dados-0        volume dados-1        volume dados-2      │
+  │  estado-agencia-0.json (gravação atômica: temp + fsync + rename) │
+  │        ▲  2PC: /2pc/preparar, /2pc/decidir, /2pc/status  ▲       │
+  │        └─────── coordenador = líder do Bully ────────────┘       │
+  │                         │ decisão gravada → evento               │
+  │  localstack :4566 (perfil "nuvem")                               │
+  │    SNS → SQS → Lambda gerar-comprovante → S3 + DynamoDB          │
+  │    API Gateway GET /comprovantes/{txId} → Lambda consultar       │
+  └──────────────────────────────────────────────────────────────────┘
+```
+
+- **2PC:** toda transferência é coordenada pela líder do Bully. Uma agência que não é a líder repassa o pedido para `POST /2pc/coordenar` da líder (503 se não há líder). Fase 1: cada participante reserva o valor (`saldo − reservado = disponível`), grava o voto em disco e responde SIM/NÃO (timeout de 2 s conta como NÃO). Fase 2: o coordenador grava a decisão **antes** de enviá-la e reentrega a cada 3 s até todos confirmarem.
+- **Recuperação:** ao subir, o coordenador aplica aborto presumido às transações sem decisão e retoma a reentrega das decididas. Um participante em dúvida pergunta `GET /2pc/status/{txId}` ao coordenador.
+- **Idempotência:** cada participação tem a chave `txId:tipo`; repetir `preparar` ou `decidir` não aplica nada duas vezes.
+- **Rotas internas** (`/2pc/**`, chamadas entre agências) exigem o cabeçalho `x-token-interno` (valor do `.env`). As rotas bancárias continuam com JWT.
+- **RabbitMQ** ficou opcional (`MENSAGERIA_ATIVA=false` por padrão): o crédito entre agências agora faz parte do 2PC.
 
 ---
 
@@ -43,10 +70,31 @@ As portas são `4000 + OFFSET`, com OFFSET 93 (`AgenciaConfig.java`).
 
 ## 🚀 Como executar
 
-### Pré-requisitos
+### Sprint 4: tudo com Docker (recomendado)
+
+Pré-requisito: Docker Desktop (no Windows, com WSL 2).
+
+```powershell
+copy .env.example .env          # defina TOKEN_INTERNO (e LOCALSTACK_AUTH_TOKEN para a nuvem)
+docker compose up --build -d    # 3 agências
+docker compose ps               # aguarde "(healthy)" nas três
+```
+
+Com a nuvem local (Parte F):
+
+```powershell
+docker compose --profile nuvem up --build -d
+docker compose exec localstack sh /scripts/init.sh   # cria tópico, fila, Lambdas, bucket, tabela e API
+```
+
+O `.env` não é versionado. Os testes de cada parte, com prints automáticos em `evidencias/sprint4/`, estão em `scripts/sprint4/` (`parte-a.cmd` … `parte-f.cmd`, `saude.cmd`, `continuidade.cmd`).
+
+Estado das transações 2PC (Parte E): `node agencia/transacoes.js` (ou `node agencia/transacoes.js <txId>`).
+
+### Pré-requisitos (sem Docker, como nos Sprints 1-3)
 
 - JDK 17 ou superior (o projeto usa o Maven Wrapper `mvnw`)
-- Uma instância RabbitMQ: CloudAMQP (plano gratuito) ou Docker
+- RabbitMQ só se `MENSAGERIA_ATIVA=true` (desde o Sprint 4 é opcional)
 - VS Code com Live Server (frontend web)
 - Flutter SDK + emulador Android ou Chrome (app mobile)
 
@@ -55,7 +103,7 @@ As portas são `4000 + OFFSET`, com OFFSET 93 (`AgenciaConfig.java`).
 Em **três terminais** PowerShell, dentro de `agencia/`:
 
 ```powershell
-$env:RABBITMQ_URL="amqps://usuario:senha@host.cloudamqp.com/vhost"
+$env:TOKEN_INTERNO="troque-este-segredo"   # o mesmo nas três
 
 # Terminal 1
 $env:AGENCIA_ID=0; .\mvnw.cmd spring-boot:run
@@ -132,10 +180,14 @@ Teste do conflito (tarefa 9.5): `.\scripts\teste-sincronizacao.ps1`.
 | `POST /contas/{id}/deposito`    | `{ "valor": 25 }`                                            |
 | `POST /contas/{id}/saque`       | `{ "valor": 10 }`                                            |
 | `GET /contas/{id}/extrato`      | histórico de transações com carimbo vetorial (extra do Sprint 1) |
-| `POST /transferencias`          | `{ "idOrigem": 0, "idDestino": 1, "valor": 30 }`; entre agências vai via RabbitMQ |
+| `POST /transferencias`          | `{ "idOrigem": 0, "idDestino": 1, "valor": 30 }`; executada com 2PC (200 COMMIT / 422 ABORT / 503 sem líder) |
 | `POST /contas/{id}/sincronizar` | sincronização offline-first (Sprint 3)                       |
 
 Uma agência recusa (400) operações em contas que não são da sua partição.
+
+Rotas públicas do Sprint 4: `GET /saude` (estado da agência para o healthcheck do Docker: disco, líder, transações em dúvida e nuvem; `UP`/`DEGRADADO` = 200, `DOWN` = 503).
+
+Rotas internas do 2PC (exigem `x-token-interno`): `POST /2pc/coordenar`, `POST /2pc/preparar`, `POST /2pc/decidir`, `GET /2pc/status/{txId}`, `GET /2pc/transacoes`.
 
 ---
 
@@ -143,20 +195,45 @@ Uma agência recusa (400) operações em contas que não são da sua partição.
 
 ```text
 Icebank/
+├── docker-compose.yml               3 agências + LocalStack (perfil nuvem)  (Sprint 4)
+├── .env.example                     TOKEN_INTERNO, LOCALSTACK_AUTH_TOKEN, SNS_TOPIC_ARN
 ├── agencia/                         backend Spring Boot (1 código, 3 agências)
+│   ├── Dockerfile                   build em 2 estágios (Maven → JRE 17)
+│   ├── transacoes.js                estado das transações 2PC (Sprint 4, Parte E)
 │   └── src/main/java/com/iceibank/agencia/
 │       ├── config/                  AgenciaConfig, Security (JWT), CORS, RabbitMQ
 │       ├── controller/              Auth, Contas (+sincronizar), Transferencias, Bully
 │       ├── services/                RelogioVetorial, CompararVetores, BullyService,
-│       │                            TransferenciasService, Mensageria, consumidores...
+│       │                            TransferenciasService, Mensageria, consumidores,
+│       │                            EstadoDuravel, Coordenador2PC, Participante2PC,
+│       │                            ClienteInterno, FalhasInjetadas, EventosNuvem (Sprint 4)
+│       ├── seguranca/               AutenticacaoInternaFilter (x-token-interno)
 │       ├── MesclarLogs.java         linha do tempo causal (Sprint 2)
 │       └── HistoricoLideranca.java  histórico de lideranças (Sprint 3)
 ├── app_mobile/                      app Flutter (Sprint 3)
 ├── frontend/                        frontend web (HTML/CSS/JS)
-├── scripts/teste-sincronizacao.ps1  reproduz o 409 da Parte E
-├── evidencias/sprint1 | sprint2 | sprint3
+├── serverless/                      Lambdas gerar-comprovante (Node) e consultar-comprovante (Python)
+├── localstack/init.sh               cria SNS, SQS, Lambdas, S3, DynamoDB e API Gateway
+├── scripts/teste-sincronizacao.ps1  reproduz o 409 da Parte E (Sprint 3)
+├── scripts/sprint4/                 testes do Sprint 4 com prints automáticos
+├── evidencias/sprint1 | sprint2 | sprint3 | sprint4
 └── RESPOSTAS.md                     respostas das perguntas de todos os sprints
 ```
+
+---
+
+## 🧪 Evidências do Sprint 4 (`evidencias/sprint4/`)
+
+| Parte | Prints |
+| --- | --- |
+| A: persistência, containers, token interno | `compose-up`, `persistencia-volume`, `token-interno-401` |
+| B: participante | `2pc-participante-commit`, `2pc-participante-abort` |
+| C: coordenador | `2pc-commit`, `2pc-abort`, `2pc-abort-conta-inexistente` |
+| D: falhas | `falha-participante-fora-do-ar`, `falha-participante`, `falha-coordenador`, `falha-coordenador-apos-decidir`, `bloqueio`, `bloqueio-resolvido` |
+| E: observabilidade | `transacoes-js`, `transacoes-js-bloqueio` |
+| F: nuvem local | `localstack-saude`, `comprovante-s3-dynamo`, `api-comprovante`, `nuvem-fora-do-ar`, `falha-participante-nuvem`, `falha-coordenador-nuvem` |
+| Funcionalidade adicional | `saude-up`, `saude-bloqueio`, `saude-nuvem` |
+| Continuidade (JWT, frontend, app) | `continuidade-api`, `continuidade-frontend` |
 
 ---
 
