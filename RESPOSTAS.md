@@ -604,3 +604,39 @@ O que é mais robusto:
 - **Rede privada.** As rotas internas ficam numa rede que não é exposta para fora (no compose, só as rotas públicas seriam publicadas). Isso diminui quem consegue sequer tentar.
 - **Tokens assinados e com validade curta** (JWT entre serviços, com o id da agência emissora), ou assinatura HMAC de cada requisição com carimbo de tempo, contra replay.
 - Guardar o segredo num cofre (Docker secrets, AWS Secrets Manager) em vez de variável de ambiente.
+
+---
+
+## 18. Sprint 4 — Parte B: O participante do 2PC (Seção 6.6)
+
+Código: `services/Participante2PC.java`, `services/FalhasInjetadas.java`, `controller/ProtocoloController.java` (`POST /2pc/preparar` e `POST /2pc/decidir`). Teste manual (seção 6.5): `scripts/sprint4/parte-b.cmd`, prints `2pc-participante-commit.png` e `2pc-participante-abort.png`.
+
+### 1. Por que o participante grava a promessa em disco antes de responder SIM? O que daria errado se gravasse depois?
+
+Porque o voto SIM é uma promessa de que ele vai conseguir aplicar a operação, não importa o que aconteça. Assim que o coordenador recebe o SIM, ele pode decidir COMMIT e mandar a outra agência aplicar a parte dela. Se a promessa ainda não estivesse no disco, uma queda logo depois de responder apagaria tudo:
+
+- o participante voltaria sem saber que votou SIM e sem a reserva. O `decidir` com COMMIT chegaria para uma transação "desconhecida" (`Participante2PC.decidir` responde 409), e o débito nunca seria aplicado, embora o crédito do outro lado já tenha sido. Resultado: dinheiro criado do nada;
+- sem a reserva, nesse meio-tempo o mesmo dinheiro poderia ser sacado por outra operação, e a promessa ficaria impossível de cumprir.
+
+Gravando antes (`estado.salvar()` dentro do `synchronized`, antes do `return`), qualquer queda deixa uma das duas situações: ou não há promessa e também não houve resposta (o coordenador conta como NAO por timeout), ou há promessa no disco e o participante, ao voltar, sabe que está em dúvida e pergunta ao coordenador. O ponto de falha `participante-apos-votar` fica exatamente entre gravar e responder, para provar isso no cenário 2 da Parte D.
+
+### 2. O que significa a operação ser idempotente aqui? Por que a rede torna isso obrigatório?
+
+Idempotente quer dizer que repetir a mesma mensagem tem o mesmo efeito que recebê-la uma vez. No participante:
+
+- um segundo `preparar` com o mesmo `txId:tipo` encontra a participação já gravada e devolve o mesmo voto, sem reservar de novo;
+- um segundo `decidir` só mexe em participações que ainda estão `PREPARADO`. As que já viraram `COMMITADO` ou `ABORTADO` são ignoradas, então o dinheiro não é debitado duas vezes. O print `2pc-participante-commit.png` mostra dois `preparar` e dois `COMMIT` seguidos, e a conta debitada uma vez só.
+
+É obrigatório porque numa rede não dá para distinguir "a mensagem se perdeu" de "a mensagem chegou e a resposta se perdeu". Quando o coordenador não recebe a confirmação, a única coisa segura a fazer é **reenviar** (é o que a reentrega periódica da Parte C faz, e o participante em dúvida também chama `decidir` de novo depois de consultar o coordenador). Se reenviar duplicasse o efeito, toda falha de rede viraria dinheiro em dobro. Com idempotência, reenviar é sempre seguro.
+
+### 3. Por que o participante, depois de votar SIM, não pode abortar sozinho por timeout?
+
+Porque ele não sabe o que o coordenador decidiu. Se os dois participantes votaram SIM, o coordenador pode já ter gravado COMMIT e entregue a decisão ao outro participante, que aplicou o crédito. Se este participante abortasse por conta própria, liberando a reserva, os dois lados ficariam com decisões diferentes: um aplicou e o outro desfez. O dinheiro seria criado ou destruído, que é exatamente o que o 2PC existe para impedir.
+
+Ao votar SIM, o participante abre mão do direito de decidir. A partir daí a decisão é só do coordenador. Ele também não pode decidir COMMIT sozinho, porque o outro participante pode ter votado NAO. Por isso, o `resolverEmDuvida` só **pergunta** (`GET /2pc/status/{txId}`) e espera. Esse é o bloqueio do 2PC que o cenário 5 da Parte D mostra: segurança garantida em troca de ficar parado.
+
+### 4. Por que o débito reserva o valor na fase 1 em vez de debitar? E sem a reserva?
+
+Porque na fase 1 ainda não se sabe se a transferência vai acontecer. Se o participante debitasse no `preparar` e a decisão fosse ABORT, ele teria que devolver o dinheiro (uma compensação), e durante esse tempo o saldo mostrado estaria errado. A reserva separa as duas coisas: o dinheiro continua no `saldo`, mas sai do `disponivel` (`SaldoUtil.saldoDisponivel = saldo − reservado`). O COMMIT transforma a reserva em débito; o ABORT simplesmente libera a reserva, sem precisar desfazer nada.
+
+Sem a reserva, duas transferências simultâneas da mesma conta poderiam passar juntas. Exemplo: a Ana tem R$ 100 e há duas transferências de R$ 80. As duas chegam ao `preparar`, cada uma confere o saldo (100 ≥ 80) e as duas votam SIM. As duas recebem COMMIT, e a conta fica com −R$ 60: o participante prometeu duas vezes o mesmo dinheiro. Com a reserva, a primeira deixa o disponível em R$ 20, e a segunda recebe voto NAO por saldo insuficiente. Como `preparar` roda dentro de `synchronized (estado)`, a checagem e a reserva acontecem juntas, sem que outra thread entre no meio. O mesmo vale para o saque comum, que também usa o saldo disponível.
