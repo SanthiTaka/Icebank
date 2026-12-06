@@ -10,6 +10,9 @@ RUN mvn -q -B package -DskipTests
 
 # Estágio 2: só o JRE e o jar (imagem menor, sem Maven nem código-fonte).
 FROM eclipse-temurin:17-jre
+# curl: usado pelo healthcheck do compose (GET /saude)
+RUN apt-get update && apt-get install -y --no-install-recommends curl \
+    && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=build /build/target/agencia-1.0.0.jar app.jar
 # Estado durável e logs ficam em /dados, montado como volume no compose.

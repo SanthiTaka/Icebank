@@ -51,6 +51,10 @@ public class EventosNuvem {
     private final RegistroEventos registro;
     private final ObjectMapper mapper = new ObjectMapper();
 
+    /* Para o GET /saude: resultado da última tentativa de publicação. */
+    private volatile String ultimaPublicacao; // null, "OK" ou "FALHOU"
+    private volatile String ultimaPublicacaoEm;
+
     private final ExecutorService publicador = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "nuvem-sns");
         t.setDaemon(true);
@@ -112,12 +116,31 @@ public class EventosNuvem {
                         .topicArn(topico)
                         .message(mapper.writeValueAsString(evento))
                         .build());
+                anotar("OK");
                 registrar("NUVEM_EVENTO_PUBLICADO", Map.of("txId", coord.txId));
             } catch (Exception erro) {
+                anotar("FALHOU");
                 registrar("NUVEM_PUBLICACAO_FALHOU",
                         Map.of("txId", coord.txId, "erro", erro.getClass().getSimpleName()));
             }
         });
+    }
+
+    private void anotar(String resultado) {
+        ultimaPublicacao = resultado;
+        ultimaPublicacaoEm = Instant.now().toString();
+    }
+
+    public boolean ativa() {
+        return cliente != null;
+    }
+
+    public String ultimaPublicacao() {
+        return ultimaPublicacao;
+    }
+
+    public String ultimaPublicacaoEm() {
+        return ultimaPublicacaoEm;
     }
 
     private void registrar(String tipo, Map<String, Object> detalhes) {

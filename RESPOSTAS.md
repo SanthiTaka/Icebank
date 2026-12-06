@@ -954,3 +954,45 @@ O código é o mesmo; no Java, a única diferença é o `endpointOverride` (que 
 - **Infraestrutura como código.** O `init.sh` usa a CLI recurso a recurso; na AWS, o certo seria Terraform/CloudFormation/SAM, com o estado da infraestrutura versionado.
 
 O LocalStack é ótimo para desenvolver e testar a integração (formatos de evento, permissões básicas, o fluxo SNS → SQS → Lambda) sem conta nem custo, mas não substitui um teste numa conta real antes de ir para produção.
+
+## 23. Sprint 4 — Funcionalidade Adicional
+
+### `GET /saude` e healthcheck do Docker
+
+**O problema.** Com as agências em containers, o Docker só sabia se o processo estava vivo. Ele não percebia uma agência que não consegue gravar o estado (e, portanto, não pode votar SIM nem registrar uma decisão), nem havia um jeito rápido de ver, numa agência, se ela tem dinheiro preso numa transação em dúvida ou se o comprovante na nuvem deixou de ser gerado. Para descobrir isso era preciso cruzar `/bully/status`, `/2pc/transacoes` (com o token interno) e os logs.
+
+**Backend:** novo endpoint `GET /saude` (`controller/SaudeController.java`), público como o `/bully/status`, que responde em uma chamada, sem consultar as outras agências:
+
+```json
+{"agencia":2,"status":"UP","alertas":[],
+ "disco":{"livreMB":972141,"ok":true,"pasta":"/dados"},
+ "eleicao":{"lider":2,"souLider":true,"eleicaoEmAndamento":false},
+ "transacoes2pc":{"participacoesEmDuvida":0,"coordenacoesPendentes":0,"valorReservado":0.0,"contas":1},
+ "nuvem":{"ativa":true,"ultimaPublicacao":"OK","ultimaPublicacaoEm":"2026-12-06T20:00:35Z"},
+ "noArHaSegundos":139,"verificadoEm":"2026-12-06T20:00:38Z"}
+```
+
+- **disco:** grava e apaga um arquivo de teste em `/dados` (o volume do estado) e confere o espaço livre (mínimo de 10 MB).
+- **eleicao:** a líder que a agência conhece e se há eleição em andamento.
+- **transacoes2pc:** participações `PREPARADO` (em dúvida), coordenações ainda não `CONCLUIDA` e o total reservado nas contas.
+- **nuvem:** se a publicação no SNS está ativa e o resultado da última tentativa (o `EventosNuvem` passou a guardar isso).
+
+Três níveis de status:
+
+| status | HTTP | quando |
+| --- | --- | --- |
+| `UP` | 200 | tudo certo |
+| `DEGRADADO` | 200 | sem líder, transação em dúvida, coordenação pendente ou a última publicação no SNS falhou; cada motivo vira uma linha em `alertas` |
+| `DOWN` | 503 | não conseguiu gravar no disco de estado |
+
+**Docker:** o `docker-compose.yml` ganhou um `healthcheck` nas 3 agências (`curl -f http://localhost:<porta>/saude` a cada 10 s, 3 falhas seguidas = `unhealthy`, 60 s de tolerância na subida), e a imagem passou a ter o `curl`. O `docker compose ps` mostra `(healthy)`/`(unhealthy)` ao lado de cada agência.
+
+**Por que DEGRADADO responde 200.** O healthcheck serve para o Docker decidir se o container está quebrado. Uma transação em dúvida, a falta de líder durante uma eleição ou o LocalStack fora do ar não são defeitos desta agência: reiniciá-la não resolveria nada e ainda derrubaria as outras contas que ela atende. Já uma agência que não consegue gravar no disco não pode cumprir o 2PC (a promessa do voto SIM tem de ser durável), então ela fica `unhealthy`.
+
+**Evidências** (`scripts/sprint4/saude.cmd`):
+
+- `saude-up.png`: as 3 agências e o LocalStack `(healthy)`, `GET /saude` em `UP` nas 3 e a resposta completa da líder, com a última publicação no SNS `OK`.
+- `saude-bloqueio.png`: o cenário 5 da Parte D. Com a coordenadora fora do ar depois do voto, as Agências 0 e 1 respondem `DEGRADADO` com o alerta "1 participação(ões) em dúvida" (a Agência 0 mostra R$ 50 reservados) e a nova líder (Agência 1) já eleita; mesmo assim continuam `(healthy)`. Quando a Agência 2 volta, o aborto presumido resolve a transação e as duas voltam a `UP`.
+- `saude-nuvem.png`: com o LocalStack parado, a transferência conclui, mas a líder passa a `DEGRADADO` com o alerta de que o comprovante não foi gerado (o caso da tarefa 4 da Parte F, agora visível sem ler logs). Com o LocalStack de volta, a próxima publicação dá `OK` e o status volta a `UP`.
+
+**Por que esta funcionalidade:** ela junta os temas do sprint. O disco é o que torna o 2PC possível (Parte A), as transações em dúvida são o bloqueio do 2PC (Parte D) e a nuvem é a Parte F. É também o que um operador olharia primeiro num sistema em containers: o Docker (ou um orquestrador como o Kubernetes) usa o healthcheck para saber quando reiniciar ou tirar uma instância do ar.
