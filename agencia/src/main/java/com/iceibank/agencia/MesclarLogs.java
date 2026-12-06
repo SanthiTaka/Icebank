@@ -17,10 +17,12 @@ public class MesclarLogs {
 
     public static void main(String[] args) throws IOException {
 
-        List<Path> pastas = List.of(
+        List<Path> pastas = java.util.stream.Stream.of(
+                // Sprint 4: DATA_DIR permite ler logs copiados dos volumes
+                Paths.get(System.getenv().getOrDefault("DATA_DIR", "data")),
                 Paths.get("data"),
                 Paths.get("agencia", "data")
-        );
+        ).distinct().toList();
 
         ObjectMapper objectMapper = new ObjectMapper();
 
@@ -275,4 +277,4 @@ public class MesclarLogs {
 
         return "CONCORRENTES";
     }
-}
+}

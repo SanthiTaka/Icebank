@@ -53,11 +53,13 @@ public class SecurityConfig {
                 )
                 )
                 .authorizeHttpRequests(auth -> auth
-                // /bully/** fica aberto: as agências trocam mensagens de
-                // eleição/coordenador/heartbeat entre si sem token, e o app
-                // consulta a líder atual antes mesmo do login (ver RESPOSTAS.md,
-                // Sprint 3, Parte A, pergunta 3).
-                .requestMatchers("/auth/login", "/bully/**")
+                // /bully/** e /2pc/** não usam o JWT dos clientes. Desde o
+                // Sprint 4, as rotas INTERNAS (POST /bully/eleicao,
+                // POST /bully/coordenador e todo o /2pc/**) exigem o token
+                // compartilhado entre as agências, verificado pelo
+                // AutenticacaoInternaFilter. GET /bully/lider e /bully/status
+                // continuam públicos para o frontend e o app.
+                .requestMatchers("/auth/login", "/bully/**", "/2pc/**")
                 .permitAll()
                 .anyRequest()
                 .authenticated()

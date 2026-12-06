@@ -19,6 +19,15 @@ public class AgenciaApplication {
             System.exit(1);
         }
 
+        // Sprint 4: as rotas internas (Bully e 2PC) exigem o segredo
+        // compartilhado entre as agências.
+        if (AgenciaConfig.TOKEN_INTERNO.isBlank()) {
+            System.err.println(
+                    "Defina TOKEN_INTERNO (segredo compartilhado entre as agências)."
+            );
+            System.exit(1);
+        }
+
         System.setProperty(
                 "server.port",
                 String.valueOf(

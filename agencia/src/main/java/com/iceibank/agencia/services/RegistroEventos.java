@@ -4,7 +4,6 @@ import java.io.FileWriter;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -27,12 +26,8 @@ public class RegistroEventos {
 
         this.nomeAgencia = "agencia-" + agencia;
 
-        Path pastaDados;
-        if (Files.exists(Paths.get("agencia"))) {
-            pastaDados = Paths.get("agencia", "data");
-        } else {
-            pastaDados = Paths.get("data");
-        }
+        // Sprint 4: a pasta vem de DATA_DIR (em containers, o volume /dados)
+        Path pastaDados = com.iceibank.agencia.config.AgenciaConfig.DATA_DIR;
 
         Files.createDirectories(pastaDados);
 
@@ -139,4 +134,4 @@ public class RegistroEventos {
 
         return "\"" + texto + "\"";
     }
-}
+}

@@ -13,3 +13,8 @@ data/*.jsonl
 *.iml
 Thumbs.db
 desktop.ini
+
+# Sprint 4: segredos, estado de teste e arquivos gerados
+.env
+agencia/data/
+serverless/build/
