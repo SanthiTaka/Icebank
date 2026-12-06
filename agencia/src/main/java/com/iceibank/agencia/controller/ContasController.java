@@ -83,6 +83,34 @@ public class ContasController {
         return corpo;
     }
 
+    /** 409 da sincronização offline-first: devolve o estado real da conta. */
+    private ResponseEntity<Map<String, Object>> respostaConflito(
+            Long id,
+            Conta conta,
+            String relacao,
+            int[] vetorConhecido,
+            int[] vetorAtual
+    ) {
+        System.out.println(
+                "[SYNC] Conflito na conta " + id + ": conhecido="
+                        + java.util.Arrays.toString(vetorConhecido)
+                        + " atual="
+                        + java.util.Arrays.toString(vetorAtual)
+        );
+
+        Map<String, Object> corpo = new LinkedHashMap<>();
+        corpo.put(
+                "erro",
+                "Conflito detectado: o estado da conta mudou desde a última sincronização do app."
+        );
+        corpo.put("relacao", relacao);
+        corpo.put("vetorConhecido", vetorConhecido);
+        corpo.put("vetorAtual", vetorAtual);
+        corpo.put("contaAtual", contaComVetor(conta));
+
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(corpo);
+    }
+
     private static int[] lerVetor(Object valor) {
         if (!(valor instanceof List<?> lista)) {
             return null;
@@ -428,6 +456,46 @@ public class ContasController {
             );
         }
 
+        // Sprint 4: a transferência passa pelo 2PC, que chama de volta as rotas
+        // /2pc/* desta mesma agência (e elas usam o relógio). Por isso ela NÃO
+        // pode rodar segurando o lock do relógio: compara os vetores sob o
+        // lock e roda o 2PC depois de soltá-lo. A reserva de fundos do 2PC
+        // garante o saldo, mesmo que algo mude entre os dois passos.
+        if ("TRANSFERENCIA".equals(tipo)) {
+
+            if (!(dados.get("idDestino") instanceof Number destino)) {
+                return erro(HttpStatus.BAD_REQUEST, "Informe o idDestino.");
+            }
+
+            synchronized (relogioVetorial) {
+                int[] vetorAtual = relogioVetorial.obterVetorAtual();
+                String relacao = CompararVetores.comparar(vetorConhecido, vetorAtual);
+                if (!CompararVetores.IGUAIS.equals(relacao)) {
+                    return respostaConflito(id, conta, relacao, vetorConhecido, vetorAtual);
+                }
+            }
+
+            TransferenciasService.Resultado resultado =
+                    transferenciasService.transferir(id, destino.longValue(), valor);
+
+            if (resultado.status() != HttpStatus.OK) {
+                return ResponseEntity.status(resultado.status()).body(resultado.corpo());
+            }
+
+            Map<String, Object> detalhes = new LinkedHashMap<>();
+            detalhes.put("idConta", id);
+            detalhes.put("tipo", tipo);
+            detalhes.put("valor", valor);
+            detalhes.put("idDestino", destino.longValue());
+            detalhes.put("txId", String.valueOf(resultado.corpo().get("txId")));
+            registroEventos.registrar("SINCRONIZACAO_OFFLINE", relogioVetorial.eventoLocal(), detalhes);
+
+            Map<String, Object> resposta = contaComVetor(conta);
+            resposta.put("sincronizada", true);
+            resposta.put("tipo", tipo);
+            return ResponseEntity.ok(resposta);
+        }
+
         // Comparar e aplicar precisam ser atômicos em relação ao relógio:
         // nenhum outro evento pode avançar o vetor entre a comparação e a
         // aplicação. Os métodos do RelogioVetorial são synchronized no
@@ -439,25 +507,7 @@ public class ContasController {
                     CompararVetores.comparar(vetorConhecido, vetorAtual);
 
             if (!CompararVetores.IGUAIS.equals(relacao)) {
-
-                System.out.println(
-                        "[SYNC] Conflito na conta " + id + ": conhecido="
-                                + java.util.Arrays.toString(vetorConhecido)
-                                + " atual="
-                                + java.util.Arrays.toString(vetorAtual)
-                );
-
-                Map<String, Object> corpo = new LinkedHashMap<>();
-                corpo.put(
-                        "erro",
-                        "Conflito detectado: o estado da conta mudou desde a última sincronização do app."
-                );
-                corpo.put("relacao", relacao);
-                corpo.put("vetorConhecido", vetorConhecido);
-                corpo.put("vetorAtual", vetorAtual);
-                corpo.put("contaAtual", contaComVetor(conta));
-
-                return ResponseEntity.status(HttpStatus.CONFLICT).body(corpo);
+                return respostaConflito(id, conta, relacao, vetorConhecido, vetorAtual);
             }
 
             int[] vetor;
@@ -479,30 +529,6 @@ public class ContasController {
                 }
                 vetor = relogioVetorial.eventoLocal();
                 contasService.registrarTransacao(conta, "SAQUE_OFFLINE", valor, vetor);
-
-            } else if ("TRANSFERENCIA".equals(tipo)) {
-
-                if (!(dados.get("idDestino") instanceof Number destino)) {
-                    return erro(HttpStatus.BAD_REQUEST, "Informe o idDestino.");
-                }
-
-                TransferenciasService.Resultado resultado =
-                        transferenciasService.transferir(
-                                id,
-                                destino.longValue(),
-                                valor
-                        );
-
-                if (resultado.status() != HttpStatus.OK) {
-                    return ResponseEntity
-                            .status(resultado.status())
-                            .body(resultado.corpo());
-                }
-
-                // a transferência já registrou os próprios eventos
-                vetor = relogioVetorial.obterVetorAtual();
-                detalhes.put("idDestino", destino.longValue());
-                detalhes.put("mensagem", resultado.corpo().get("mensagem"));
 
             } else {
                 return erro(

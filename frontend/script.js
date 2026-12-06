@@ -435,7 +435,8 @@ transferenciaButton.addEventListener("click", async () => {
       mostrarMensagem(
         transferenciaResultado,
         `${resultado.mensagem} ${real(valor)} da conta ${idOrigem} para a ${idDestino}` +
-          (remota ? ` (Agência ${idOrigem % 3} para Agência ${idDestino % 3}, via RabbitMQ).` : "."),
+          (remota ? ` (Agência ${idOrigem % 3} para Agência ${idDestino % 3}).` : ".") +
+          (resultado.txId ? ` Coordenada pela Agência ${resultado.coordenador} (2PC, txId ${String(resultado.txId).slice(0, 8)}).` : ""),
         true,
       );
 

@@ -7,6 +7,7 @@ import java.util.Map;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -14,9 +15,11 @@ import org.springframework.web.bind.annotation.RestController;
 
 import com.iceibank.agencia.config.AgenciaConfig;
 import com.iceibank.agencia.model.OperacaoTx;
+import com.iceibank.agencia.services.Coordenador2PC;
 import com.iceibank.agencia.services.EstadoDuravel;
 import com.iceibank.agencia.services.Participante2PC;
 import com.iceibank.agencia.services.RelogioVetorial;
+import com.iceibank.agencia.services.TransferenciasService;
 
 /**
  * Sprint 4: rotas internas do 2PC (chamadas apenas por outras agências, com
@@ -32,6 +35,10 @@ public class ProtocoloController {
     public record PrepararRequisicao(String txId, OperacaoTx operacao, Integer coordenador, int[] vetorEnvio) {
     }
 
+    /** Corpo de POST /2pc/coordenar (pedido encaminhado por outra agência). */
+    public record CoordenarRequisicao(Long idOrigem, Long idDestino, Double valor) {
+    }
+
     /** Corpo de POST /2pc/decidir. */
     public record DecidirRequisicao(String txId, String decisao, int[] vetorEnvio) {
     }
@@ -39,15 +46,21 @@ public class ProtocoloController {
     private final EstadoDuravel estado;
     private final RelogioVetorial relogioVetorial;
     private final Participante2PC participante;
+    private final Coordenador2PC coordenador;
+    private final TransferenciasService transferencias;
 
     public ProtocoloController(
             EstadoDuravel estado,
             RelogioVetorial relogioVetorial,
-            Participante2PC participante
+            Participante2PC participante,
+            Coordenador2PC coordenador,
+            TransferenciasService transferencias
     ) {
         this.estado = estado;
         this.relogioVetorial = relogioVetorial;
         this.participante = participante;
+        this.coordenador = coordenador;
+        this.transferencias = transferencias;
     }
 
     private static ResponseEntity<Map<String, Object>> erro(HttpStatus status, String mensagem) {
@@ -90,6 +103,23 @@ public class ProtocoloController {
         corpo.put("ok", true);
         corpo.put("vetorEnvio", relogioVetorial.aoEnviar());
         return ResponseEntity.ok(corpo);
+    }
+
+    /** Outra agência recebeu o pedido do cliente e pede para esta líder coordenar. */
+    @PostMapping("/coordenar")
+    public ResponseEntity<Map<String, Object>> coordenar(@RequestBody CoordenarRequisicao req) {
+        if (req.idOrigem() == null || req.idDestino() == null || req.valor() == null) {
+            return erro(HttpStatus.BAD_REQUEST, "Informe idOrigem, idDestino e valor.");
+        }
+        TransferenciasService.Resultado r =
+                transferencias.coordenarComoLider(req.idOrigem(), req.idDestino(), req.valor());
+        return ResponseEntity.status(r.status()).body(r.corpo());
+    }
+
+    /** Participante em dúvida pergunta ao coordenador: "qual foi a decisão?" */
+    @GetMapping("/status/{txId}")
+    public ResponseEntity<Map<String, Object>> status(@PathVariable String txId) {
+        return ResponseEntity.ok(coordenador.statusDe(txId));
     }
 
     /** Transações que esta agência conhece, como coordenadora e como participante. */

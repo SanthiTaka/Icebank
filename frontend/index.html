@@ -34,8 +34,8 @@
 
         <h1>Seu banco em três agências.</h1>
         <p class="login-texto">
-          Cada conta mora em uma agência, as transferências entre elas viajam
-          pelo RabbitMQ e, se a líder cair, outra assume.
+          Cada conta mora em uma agência, a líder coordena cada transferência
+          com o Two-Phase Commit e, se ela cair, outra assume.
         </p>
 
         <form id="login-form" class="cartao-login">
@@ -134,7 +134,7 @@
               </div>
               <label for="transferencia-valor">Valor (R$)</label>
               <input type="number" id="transferencia-valor" placeholder="0,00" step="0.01" min="0.01" />
-              <p class="dica">Se o destino for de outra agência, o crédito chega pela fila do RabbitMQ.</p>
+              <p class="dica">A líder eleita coordena a transferência com o Two-Phase Commit: ou as duas contas mudam, ou nenhuma.</p>
               <button type="button" id="transferencia-button" class="botao-primario">Transferir</button>
               <div id="transferencia-resultado" class="retorno" role="status"></div>
             </div>

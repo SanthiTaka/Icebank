@@ -640,3 +640,45 @@ Ao votar SIM, o participante abre mão do direito de decidir. A partir daí a de
 Porque na fase 1 ainda não se sabe se a transferência vai acontecer. Se o participante debitasse no `preparar` e a decisão fosse ABORT, ele teria que devolver o dinheiro (uma compensação), e durante esse tempo o saldo mostrado estaria errado. A reserva separa as duas coisas: o dinheiro continua no `saldo`, mas sai do `disponivel` (`SaldoUtil.saldoDisponivel = saldo − reservado`). O COMMIT transforma a reserva em débito; o ABORT simplesmente libera a reserva, sem precisar desfazer nada.
 
 Sem a reserva, duas transferências simultâneas da mesma conta poderiam passar juntas. Exemplo: a Ana tem R$ 100 e há duas transferências de R$ 80. As duas chegam ao `preparar`, cada uma confere o saldo (100 ≥ 80) e as duas votam SIM. As duas recebem COMMIT, e a conta fica com −R$ 60: o participante prometeu duas vezes o mesmo dinheiro. Com a reserva, a primeira deixa o disponível em R$ 20, e a segunda recebe voto NAO por saldo insuficiente. Como `preparar` roda dentro de `synchronized (estado)`, a checagem e a reserva acontecem juntas, sem que outra thread entre no meio. O mesmo vale para o saque comum, que também usa o saldo disponível.
+
+---
+
+## 19. Sprint 4 — Parte C: O coordenador, a recuperação e a nova transferência (Seção 7.4)
+
+Código: `services/Coordenador2PC.java` (fases, decisão durável, reentrega, `recuperar()` com aborto presumido, `statusDe`), `services/TransferenciasService.java` (encaminha para a líder), `controller/ProtocoloController.java` (`POST /2pc/coordenar`, `GET /2pc/status/{txId}`). Testes: `scripts/sprint4/parte-c.cmd`, prints `2pc-commit.png`, `2pc-abort.png` e `2pc-abort-conta-inexistente.png`.
+
+Como fica uma transferência agora: o cliente chama `POST /transferencias` em qualquer agência. Se ela não é a líder do Bully, encaminha o pedido para `POST /2pc/coordenar` da líder. A líder grava a coordenação (`PREPARANDO`), pede o voto da agência do débito e da agência do crédito em paralelo, grava a decisão (`DECIDIDA`), entrega a decisão às duas e, quando as duas confirmam, marca `CONCLUIDA`. O cliente recebe 200 (COMMIT), 422 (ABORT, com os motivos) ou 503 (sem líder ou coordenador inacessível). O frontend e o app continuam funcionando sem mudança, porque a resposta traz `mensagem` no COMMIT e `erro` no ABORT, os mesmos campos que eles já liam.
+
+### 1. Por que o coordenador grava a decisão em disco antes de comunicá-la? E se a ordem fosse inversa?
+
+Porque, a partir do momento em que um participante recebe COMMIT e aplica, a decisão não pode mais mudar. O coordenador precisa conseguir repetir **a mesma** decisão para quem ainda não recebeu, mesmo depois de uma queda. Gravada antes, ao reiniciar ele encontra a coordenação em `DECIDIDA`, com a decisão, e a reentrega periódica (`reentregarPendentes`) termina o serviço. É o cenário 4 da Parte D (`coordenador-apos-decidir`).
+
+Se a ordem fosse inversa (comunicar e depois gravar), uma queda entre as duas etapas deixaria um participante com o COMMIT aplicado e o coordenador sem registro da decisão. Ao voltar, a coordenação estaria em `PREPARANDO`, e o `recuperar()` aplicaria o aborto presumido: o outro participante, que perguntasse pelo `GET /2pc/status`, receberia ABORT e liberaria a reserva. Resultado: o crédito aconteceu numa agência e o débito foi desfeito na outra. O dinheiro seria criado, exatamente a inconsistência que o 2PC deveria impedir.
+
+### 2. Por que o aborto presumido é seguro para transações na fase 1, mas presumir COMMIT não seria?
+
+Uma transação que ficou em `PREPARANDO` nunca teve uma decisão gravada. Como a decisão é gravada antes de ser enviada, nenhum participante pode ter recebido COMMIT dela, e portanto ninguém aplicou nada. No máximo, algum participante votou SIM e reservou o valor. Decidir ABORT nesse caso só libera reservas: é seguro em qualquer situação, porque ABORT é sempre uma decisão válida enquanto ninguém aplicou o COMMIT.
+
+Presumir COMMIT não seria seguro porque o coordenador não sabe como cada participante votou. Um deles pode ter votado NAO (por exemplo, por saldo insuficiente) ou nem ter recebido o pedido de voto. Como quem votou NAO não reservou nada, um COMMIT presumido mandaria aplicar um débito que não tem saldo, ou um crédito sem o débito correspondente. A regra do 2PC é que COMMIT exige o SIM de todos; sem essa prova gravada, só ABORT é seguro. Pelo mesmo motivo, `statusDe` responde ABORT para uma transação desconhecida.
+
+### 3. A mesma agência pode ser coordenadora e participante da mesma transação. Isso causa problema? Como o código lida com isso?
+
+Não causa problema, porque os dois papéis guardam estados separados e conversam pela mesma interface. Exemplo: a líder é a Agência 2 e a conta de destino (id 2, 5, 8...) também está nela.
+
+- O coordenador fala com o participante da própria agência por HTTP, pela URL da agência (`http://agencia-2:4002/2pc/preparar`), exatamente como fala com as outras. Não há atalho em memória, então as regras de voto durável, reserva e idempotência valem igual.
+- A coordenação fica em `estado.coordenacoes()` e a participação em `estado.participacoes()`, no mesmo arquivo. Um mesmo `salvar()` grava os dois, mas cada papel muda só o que é dele.
+- Se as duas contas estão na mesma agência, ela participa duas vezes da mesma transação (débito e crédito). Por isso a chave da participação é `txId:tipo`, e não só `txId`.
+- Para não haver deadlock, o coordenador nunca segura o lock do estado enquanto espera uma resposta HTTP (as chamadas de `pedirVoto` e `entregarDecisao` acontecem fora do `synchronized`). Assim, a thread do Tomcat que atende o `preparar` da própria agência consegue entrar no lock. Pelo mesmo motivo, a sincronização offline-first passou a rodar a transferência fora do lock do relógio.
+
+Uma consequência: se essa agência cair, caem juntos o coordenador e um participante. A recuperação continua correta, porque o `recuperar()` roda antes de a agência aceitar requisições, e o participante em dúvida pergunta ao coordenador (que é ela mesma) depois de subir.
+
+### 4. Comparado com o Sprint 2 (debita e publica no RabbitMQ): que garantia o 2PC dá? Que custo introduz?
+
+**Garantia: atomicidade.** No Sprint 2, a agência de origem debitava e só depois publicava o crédito. Se a publicação falhasse (`PUBLICACAO_RABBITMQ_FALHOU`, HTTP 502) ou a agência de destino não tivesse a conta (o consumidor registrava `CREDITO_REMOTO_FALHOU`), o débito ficava aplicado e o dinheiro sumia. Com o 2PC, ou as duas contas mudam, ou nenhuma muda. O print `2pc-abort-conta-inexistente.png` mostra exatamente o caso que perdia dinheiro no Sprint 2: transferência para a conta 99, a Agência 0 vota NAO, a decisão é ABORT e a conta de origem fica com o mesmo saldo e reserva 0. Também acabou o "dinheiro em trânsito": o crédito aparece quando a resposta chega, não algum tempo depois.
+
+**Custos:**
+
+- **Latência.** O RabbitMQ respondia na hora (entrega assíncrona). O 2PC precisa de duas idas e voltas a cada participante, e cada uma grava em disco com `fsync`. Se a requisição chega numa agência que não é a líder, ainda há o encaminhamento. E um participante lento segura a transação até o timeout de 2 s.
+- **Disponibilidade.** A transferência só acontece se a líder e as duas agências participantes estiverem no ar ao mesmo tempo. No Sprint 2, com a agência de destino fora do ar, a mensagem esperava na fila e era entregue depois. Agora, a transferência é abortada por timeout. Se a líder cair, as transferências param até o Bully eleger outra.
+- **Bloqueio.** Se o coordenador cair depois de os participantes votarem SIM, o dinheiro fica reservado até ele voltar (cenário 5 da Parte D).
+- **Fundos travados.** Durante a transação o valor fica reservado e não pode ser usado por outras operações.
